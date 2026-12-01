@@ -86,7 +86,11 @@ export function ClassesCard({ classes, empty, title = 'Turmas matriculadas' }: {
           <div key={t.id} className="row gap12" style={{ padding: '10px 18px' }}>
             <div style={{ width: 3, alignSelf: 'stretch', borderRadius: 2, background: t.color }} />
             <div className="grow">
-              <div style={{ fontSize: 13.5, fontWeight: 500 }}>{t.name}</div>
+              <div className="row gap6" style={{ fontSize: 13.5, fontWeight: 500 }}>
+                {t.name}
+                {t.private && <span className="pill pill-gray">Particular</span>}
+                {!t.private && !!t.slotIds?.length && <span className="pill pill-gray" title="Frequenta só alguns horários da turma">Alguns dias</span>}
+              </div>
               <div style={{ fontSize: 12, color: 'var(--mute)', marginTop: 2 }}>{t.days} · {t.time}</div>
             </div>
             <div style={{ fontSize: 12, color: 'var(--mute)' }}>{t.instructor}</div>

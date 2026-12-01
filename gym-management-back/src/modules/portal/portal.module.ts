@@ -3,6 +3,7 @@ import { Can, CurrentUser } from '../../common/auth/decorators';
 import { AuthUser } from '../../common/auth/auth.types';
 import { PrismaService } from '../../common/prisma.service';
 import { WEEKDAYS, hm, nowMinutes, num, today, weekdayMon0 } from '../../common/util';
+import { attendsSlot } from '../../domain/schedule';
 import { StudentsModule } from '../students/students.module';
 import { StudentsService } from '../students/students.service';
 import { InvoicesService } from '../students/invoices.service';
@@ -24,10 +25,14 @@ export class PortalService {
   async home(u: AuthUser) {
     const id = this.sid(u);
     const detail = await this.students.detail(u.tenantId, id);
-    const slots = await this.prisma.classSlot.findMany({
-      where: { classGroup: { enrollments: { some: { studentId: id } } } },
-      include: { classGroup: { include: { instructor: true, discipline: true } } },
+    const enrollments = await this.prisma.enrollment.findMany({
+      where: { studentId: id },
+      include: { slots: { select: { slotId: true } }, classGroup: { include: { slots: true, instructor: true, discipline: true } } },
     });
+    // só os horários que o aluno frequenta (matrícula parcial)
+    const slots = enrollments.flatMap(({ classGroup: { slots: gs, ...classGroup }, slots: chosen }) =>
+      gs.filter((s) => attendsSlot(chosen.map((x) => x.slotId), s.id)).map((s) => ({ ...s, classGroup })),
+    );
     // Próxima aula: menor distância em minutos a partir de agora, na semana
     const nowAbs = weekdayMon0(today()) * 1440 + nowMinutes();
     const next = slots

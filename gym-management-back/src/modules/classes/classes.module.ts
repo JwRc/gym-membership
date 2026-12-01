@@ -2,21 +2,13 @@ import {
   BadRequestException, Body, Controller, Delete, Get, Injectable, Module, NotFoundException, Param, Patch, Post, Query,
 } from '@nestjs/common';
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, IsString, Max, Min, MinLength, ValidateNested } from 'class-validator';
+import { IsInt, IsOptional, IsString, Min, MinLength, ValidateNested } from 'class-validator';
 import { Can, CurrentUser } from '../../common/auth/decorators';
 import { AuthUser } from '../../common/auth/auth.types';
 import { PrismaService } from '../../common/prisma.service';
 import { initials } from '../../common/util';
-import { findConflicts, slotSummary } from '../../domain/schedule';
-
-const OPEN_MIN = 6 * 60;
-const CLOSE_MIN = 22 * 60;
-
-class SlotDto {
-  @IsInt() @Min(0) @Max(6) weekday: number;
-  @IsInt() @Min(OPEN_MIN) @Max(CLOSE_MIN) startMin: number;
-  @IsInt() @Min(OPEN_MIN) @Max(CLOSE_MIN) endMin: number;
-}
+import { attendsSlot, findConflicts, slotSummary } from '../../domain/schedule';
+import { SlotDto, checkSlot } from './slot.dto';
 class CreateClassDto {
   @IsString() @MinLength(2) name: string;
   @IsString() disciplineId: string;
@@ -44,7 +36,7 @@ export class ClassesService {
         slots: { orderBy: [{ weekday: 'asc' }, { startMin: 'asc' }] },
         discipline: { select: { id: true, name: true, color: true } },
         instructor: { select: { id: true, name: true } },
-        enrollments: { include: { student: { select: { id: true, name: true, status: true } } } },
+        enrollments: { include: { student: { select: { id: true, name: true, status: true } }, slots: { select: { slotId: true } } } },
       },
       orderBy: { name: 'asc' },
     });
@@ -58,15 +50,23 @@ export class ClassesService {
     return {
       instructors: instructors.map((i) => ({ id: i.id, name: i.name })),
       classes: groups.map((g) => {
-        const students = g.enrollments.filter((e) => e.student.status === 'ACTIVE').map((e) => e.student);
+        const active = g.enrollments.filter((e) => e.student.status === 'ACTIVE');
+        const students = active.map((e) => e.student);
         return {
           id: g.id,
           name: g.name,
           discipline: g.discipline,
           instructor: g.instructor,
           capacity: g.capacity,
+          // lotação é da turma inteira: quem faz 1 dia ocupa 1 vaga
           count: students.length,
-          slots: g.slots.map((s) => ({ id: s.id, weekday: s.weekday, startMin: s.startMin, endMin: s.endMin })),
+          private: !!g.privateStudentId,
+          privateStudentId: g.privateStudentId,
+          slots: g.slots.map((s) => ({
+            id: s.id, weekday: s.weekday, startMin: s.startMin, endMin: s.endMin,
+            // quem frequenta este horário
+            studentIds: active.filter((e) => attendsSlot(e.slots.map((x) => x.slotId), s.id)).map((e) => e.studentId),
+          })),
           ...slotSummary(g.slots),
           students: students.map((s) => ({ id: s.id, name: s.name, initials: initials(s.name) })),
         };
@@ -119,9 +119,18 @@ export class ClassesService {
   }
 
   async removeSlot(tenantId: string, slotId: string) {
-    await this.slotOr404(tenantId, slotId);
-    await this.prisma.classSlot.delete({ where: { id: slotId } });
-    return { ok: true };
+    const slot = await this.slotOr404(tenantId, slotId);
+    // quem escolheu só este horário sai da turma (senão viraria "turma inteira")
+    const only = await this.prisma.enrollment.findMany({
+      where: { classGroupId: slot.classGroupId, slots: { some: { slotId }, every: { slotId } } },
+      select: { studentId: true },
+    });
+    await this.prisma.$transaction([
+      this.prisma.enrollment.deleteMany({ where: { classGroupId: slot.classGroupId, studentId: { in: only.map((e) => e.studentId) } } }),
+      this.prisma.classSlot.delete({ where: { id: slotId } }),
+    ]);
+    const n = only.length;
+    return { ok: true, warnings: n ? [`${n} ${n > 1 ? 'alunos saíram' : 'aluno saiu'} da turma (só ${n > 1 ? 'faziam' : 'fazia'} esse horário).`] : [] };
   }
 
   async enroll(tenantId: string, id: string, studentId: string) {
@@ -130,6 +139,7 @@ export class ClassesService {
       include: { _count: { select: { enrollments: { where: { student: { status: 'ACTIVE' } } } } } },
     });
     if (!g) throw new NotFoundException('Turma não encontrada.');
+    if (g.privateStudentId && g.privateStudentId !== studentId) throw new BadRequestException('Turma particular de outro aluno.');
     if (g._count.enrollments >= g.capacity) throw new BadRequestException('Turma lotada.');
     const s = await this.prisma.student.findFirst({ where: { id: studentId, tenantId, anonymizedAt: null } });
     if (!s) throw new NotFoundException('Aluno não encontrado.');
@@ -148,7 +158,7 @@ export class ClassesService {
   }
 
   private checkSlot(s: SlotDto) {
-    if (s.endMin <= s.startMin) throw new BadRequestException('O horário de término precisa ser depois do início.');
+    checkSlot(s);
   }
   private async groupOr404(tenantId: string, id: string) {
     const g = await this.prisma.classGroup.findFirst({ where: { id, tenantId } });

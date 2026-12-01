@@ -33,3 +33,18 @@ export function findConflicts(
     }
   return out;
 }
+
+/** Matrícula parcial: sem horários escolhidos = frequenta todos os horários da turma. */
+export function attendsSlot(selected: string[], slotId: string): boolean {
+  return !selected.length || selected.includes(slotId);
+}
+
+/**
+ * Horários escolhidos para uma turma, prontos para gravar: só ids da própria turma,
+ * sem repetição. Escolher todos (ou nenhum) vira `[]` = turma inteira.
+ */
+export function normalizeSlotSelection(allSlotIds: string[], chosen: string[] | undefined): string[] {
+  const all = new Set(allSlotIds);
+  const ids = [...new Set(chosen ?? [])].filter((id) => all.has(id));
+  return ids.length === all.size ? [] : ids;
+}

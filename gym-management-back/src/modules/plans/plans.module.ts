@@ -211,8 +211,10 @@ export class PlansService {
     const classGroupIds = [...new Set(dto.classGroupIds ?? [])];
     const ds = await this.prisma.discipline.count({ where: { id: { in: disciplineIds }, tenantId, archived: false } });
     if (ds !== disciplineIds.length) throw new BadRequestException('Modalidade inválida.');
-    const gs = await this.prisma.classGroup.findMany({ where: { id: { in: classGroupIds }, tenantId }, select: { name: true, disciplineId: true } });
+    const gs = await this.prisma.classGroup.findMany({ where: { id: { in: classGroupIds }, tenantId }, select: { name: true, disciplineId: true, privateStudentId: true } });
     if (gs.length !== classGroupIds.length) throw new BadRequestException('Turma inválida.');
+    const priv = gs.find((g) => g.privateStudentId);
+    if (priv) throw new BadRequestException(`${priv.name} é uma turma particular e não pode entrar em plano.`);
     const outside = classOutsidePlan(disciplineIds, gs);
     if (outside) throw new BadRequestException(`A turma ${outside} não é de uma modalidade do plano.`);
     return { disciplineIds, classGroupIds };

@@ -1,13 +1,28 @@
 import { Type } from 'class-transformer';
 import {
-  Equals, IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, Max, Min, MinLength, ValidateIf, ValidateNested,
+  ArrayMinSize, Equals, IsArray, IsBoolean, IsEmail, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, Max, Min, MinLength, ValidateIf, ValidateNested,
 } from 'class-validator';
 import { Gender, StudentStatus } from '@prisma/client';
+import { SlotDto } from '../classes/slot.dto';
 
 export class StudentRankInput {
   @IsString() disciplineId: string;
   @IsInt() @Min(0) levelOrder: number;
   @IsOptional() @IsInt() @Min(0) degree?: number;
+}
+
+/** Turma + horários escolhidos (sem `slotIds` ou vazio = todos os horários). */
+export class StudentClassInput {
+  @IsString() classGroupId: string;
+  @IsOptional() @IsArray() @IsString({ each: true }) slotIds?: string[];
+}
+
+/** Treino particular: vira uma turma exclusiva "Particular · Nome" (uma por modalidade). */
+export class PrivateTrainingInput {
+  @IsString() disciplineId: string;
+  @IsOptional() @IsString() instructorId?: string | null;
+  @IsArray() @ArrayMinSize(1, { message: 'Informe pelo menos um horário do treino particular.' })
+  @ValidateNested({ each: true }) @Type(() => SlotDto) slots: SlotDto[];
 }
 
 export class CreateStudentDto {
@@ -29,7 +44,10 @@ export class CreateStudentDto {
   @IsOptional() @IsString() familyId?: string;
   /** Opcional quando o plano já traz modalidades. */
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => StudentRankInput) ranks?: StudentRankInput[];
+  /** Legado: turmas inteiras. Prefira `classes`. */
   @IsOptional() @IsArray() @IsString({ each: true }) classGroupIds?: string[];
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => StudentClassInput) classes?: StudentClassInput[];
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => PrivateTrainingInput) privateTrainings?: PrivateTrainingInput[];
   /** LGPD: autorização do aluno/responsável para o uso dos dados (obrigatória no cadastro) */
   @Equals(true, { message: 'Confirme o consentimento do aluno (ou responsável) para o uso dos dados.' }) consent: boolean;
 }
@@ -49,7 +67,10 @@ export class UpdateStudentDto {
   @IsOptional() @IsString() guardianName?: string | null;
   @IsOptional() @IsString() guardianRelation?: string | null;
   @IsOptional() @IsString() guardianPhone?: string | null;
+  /** Legado: turmas inteiras. Prefira `classes`. */
   @IsOptional() @IsArray() @IsString({ each: true }) classGroupIds?: string[];
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => StudentClassInput) classes?: StudentClassInput[];
+  @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => PrivateTrainingInput) privateTrainings?: PrivateTrainingInput[];
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => StudentRankInput) addRanks?: StudentRankInput[];
   @IsOptional() @IsBoolean() consent?: boolean;
 }

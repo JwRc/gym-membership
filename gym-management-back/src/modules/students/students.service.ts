@@ -5,12 +5,16 @@ import { AuditService } from '../../common/audit/audit.module';
 import { AuthUser } from '../../common/auth/auth.types';
 import { CacheService } from '../../common/cache/cache.module';
 import { brDate, dateOnly, diffDays, initials, iso, num, today } from '../../common/util';
-import { slotSummary } from '../../domain/schedule';
+import { attendsSlot, normalizeSlotSelection, slotSummary } from '../../domain/schedule';
+import { checkSlot } from '../classes/slot.dto';
 import { AcademyQueries, duration } from '../shared/academy.queries';
 import { addRank } from '../shared/ranks';
 import { PlansService } from '../plans/plans.module';
 import { InvoicesService } from './invoices.service';
-import { CreateStudentDto, ListStudentsQuery, UpdateStudentDto } from './students.dto';
+import { CreateStudentDto, ListStudentsQuery, PrivateTrainingInput, StudentClassInput, UpdateStudentDto } from './students.dto';
+
+type Tx = Prisma.TransactionClient;
+export const privateClassName = (studentName: string) => `Particular · ${studentName.trim()}`;
 
 const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
@@ -57,10 +61,16 @@ export class StudentsService {
         family: { select: { id: true, name: true, billingMode: true, dueDay: true, guardian: { select: { name: true, studentId: true } } } },
         ranks: true,
         promotions: { orderBy: { date: 'desc' } },
-        enrollments: { include: { classGroup: { include: { slots: true, instructor: true, discipline: true } } } },
+        enrollments: {
+          include: {
+            slots: { select: { slotId: true } },
+            classGroup: { include: { slots: { orderBy: [{ weekday: 'asc' }, { startMin: 'asc' }] }, instructor: true, discipline: true } },
+          },
+        },
       },
     });
     if (!s) throw new NotFoundException('Aluno não encontrado.');
+    const isPrivate = (g: { privateStudentId: string | null }) => g.privateStudentId === s.id;
     const t = today();
     const row = (await this.q.studentRows(tenantId)).find((r) => r.id === id)!;
     const fin = await this.invoices.forStudent(tenantId, id);
@@ -121,8 +131,21 @@ export class StudentsService {
         name: e.classGroup.name,
         color: e.classGroup.discipline.color,
         instructor: e.classGroup.instructor?.name ?? null,
-        ...slotSummary(e.classGroup.slots),
+        private: isPrivate(e.classGroup),
+        // [] = todos os horários da turma
+        slotIds: e.slots.map((x) => x.slotId),
+        // dias/horário só do que o aluno frequenta
+        ...slotSummary(e.classGroup.slots.filter((x) => attendsSlot(e.slots.map((y) => y.slotId), x.id))),
       })),
+      // para preencher o formulário
+      privateTrainings: s.enrollments
+        .filter((e) => isPrivate(e.classGroup))
+        .map((e) => ({
+          classGroupId: e.classGroup.id,
+          disciplineId: e.classGroup.disciplineId,
+          instructorId: e.classGroup.instructorId,
+          slots: e.classGroup.slots.map((x) => ({ weekday: x.weekday, startMin: x.startMin, endMin: x.endMin })),
+        })),
       invoices: fin,
     };
   }
@@ -133,7 +156,9 @@ export class StudentsService {
     const plan = dto.planId ? await this.plans.assignable(tenantId, dto.planId) : null;
     const planDisc = plan?.disciplines.filter((x) => disc.has(x.disciplineId)) ?? [];
     if (!ranks.length && !planDisc.length) throw new BadRequestException('Escolha pelo menos uma modalidade.');
-    await this.checkClassGroups(tenantId, dto.classGroupIds);
+    const classes = this.classInputs(dto);
+    await this.checkClassGroups(tenantId, classes);
+    await this.checkPrivateTrainings(tenantId, dto.privateTrainings);
     for (const r of ranks) {
       const d = disc.get(r.disciplineId);
       if (!d) throw new BadRequestException('Modalidade inválida.');
@@ -159,8 +184,10 @@ export class StudentsService {
         for (const r of ranks) await addRank(tx, s.id, disc.get(r.disciplineId)!, r.levelOrder, r.degree ?? 0, start);
         // modalidades e turmas do plano (turma lotada vira aviso)
         const warnings = await this.plans.applyToStudent(tx, {
-          studentId: s.id, planId: plan?.id ?? null, prevPlanId: null, base: dto.classGroupIds ?? [], enrolled: [], disc, date: start,
+          studentId: s.id, planId: plan?.id ?? null, prevPlanId: null, base: classes?.map((c) => c.classGroupId) ?? [], enrolled: [], disc, date: start,
         });
+        await this.applySlotSelection(tx, s.id, classes);
+        await this.syncPrivateTrainings(tx, tenantId, s, dto.privateTrainings);
         return { s, warnings };
       });
       await this.invoices.firstInvoice(tenantId, s.id);
@@ -175,15 +202,24 @@ export class StudentsService {
     await this.q.studentOr404(tenantId, id);
     const disc = await this.q.disciplines(tenantId);
     const current = await this.prisma.student.findUniqueOrThrow({
-      where: { id }, select: { consentAt: true, planId: true, familyId: true, enrollments: { select: { classGroupId: true } } },
+      where: { id },
+      select: {
+        name: true, consentAt: true, planId: true, familyId: true,
+        enrollments: { select: { classGroupId: true, classGroup: { select: { privateStudentId: true } } } },
+      },
     });
     const nextEmail = dto.email === undefined ? undefined : dto.email?.trim().toLowerCase() || null;
     if (nextEmail === null && !current.familyId) throw new BadRequestException('Informe o e-mail do aluno.');
-    const { classGroupIds, addRanks, birthDate, email: _email, planId, consent, ...rest } = dto;
+    const { classGroupIds: _ids, classes: _classes, privateTrainings, addRanks, birthDate, email: _email, planId, consent, ...rest } = dto;
+    const classes = this.classInputs(dto);
+    // turmas particulares do aluno não entram na troca de turmas comuns: quem cuida delas é o syncPrivateTrainings
+    const privateIds = current.enrollments.filter((e) => e.classGroup.privateStudentId === id).map((e) => e.classGroupId);
+    const classGroupIds = classes && [...new Set([...classes.map((c) => c.classGroupId), ...privateIds])];
     const nextPlanId = planId === undefined ? current.planId : planId || null;
     const planChanged = nextPlanId !== current.planId;
     if (planChanged && nextPlanId) await this.plans.assignable(tenantId, nextPlanId);
-    await this.checkClassGroups(tenantId, classGroupIds);
+    await this.checkClassGroups(tenantId, classes, id);
+    await this.checkPrivateTrainings(tenantId, privateTrainings);
     return this.prisma.$transaction(async (tx) => {
       await tx.student.update({
         where: { id },
@@ -214,6 +250,9 @@ export class StudentsService {
         await tx.enrollment.deleteMany({ where: { studentId: id, classGroupId: { notIn: classGroupIds } } });
         await tx.enrollment.createMany({ data: classGroupIds.map((classGroupId) => ({ studentId: id, classGroupId })), skipDuplicates: true });
       }
+      await this.applySlotSelection(tx, id, classes);
+      const name = rest.name?.trim() || current.name;
+      await this.syncPrivateTrainings(tx, tenantId, { id, name }, privateTrainings, name !== current.name);
       return { id, warnings };
     }).catch((e) => {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw new ConflictException('Já existe um aluno com esse e-mail.');
@@ -221,12 +260,93 @@ export class StudentsService {
     });
   }
 
-  /** Turmas enviadas pelo formulário precisam ser da academia. */
-  private async checkClassGroups(tenantId: string, ids?: string[]) {
-    if (!ids?.length) return;
-    const unique = [...new Set(ids)];
-    const n = await this.prisma.classGroup.count({ where: { id: { in: unique }, tenantId } });
-    if (n !== unique.length) throw new BadRequestException('Turma inválida.');
+  /** `classes` (com horários) ou o legado `classGroupIds` (turmas inteiras). */
+  private classInputs(dto: { classes?: StudentClassInput[]; classGroupIds?: string[] }): StudentClassInput[] | undefined {
+    return dto.classes ?? dto.classGroupIds?.map((classGroupId) => ({ classGroupId }));
+  }
+
+  /** Turmas enviadas pelo formulário: da academia, não particulares de outro aluno, horários da própria turma. */
+  private async checkClassGroups(tenantId: string, classes?: StudentClassInput[], studentId?: string) {
+    if (!classes?.length) return;
+    const unique = [...new Set(classes.map((c) => c.classGroupId))];
+    const groups = await this.prisma.classGroup.findMany({
+      where: { id: { in: unique }, tenantId },
+      select: { id: true, name: true, privateStudentId: true, slots: { select: { id: true } } },
+    });
+    if (groups.length !== unique.length) throw new BadRequestException('Turma inválida.');
+    for (const c of classes) {
+      const g = groups.find((x) => x.id === c.classGroupId)!;
+      if (g.privateStudentId && g.privateStudentId !== studentId) throw new BadRequestException(`${g.name} é uma turma particular de outro aluno.`);
+      if (c.slotIds?.some((sid) => !g.slots.some((x) => x.id === sid))) throw new BadRequestException(`Horário inválido em ${g.name}.`);
+    }
+  }
+
+  /** Grava os horários escolhidos nas turmas em que o aluno ficou matriculado. */
+  private async applySlotSelection(tx: Tx, studentId: string, classes?: StudentClassInput[]) {
+    if (!classes?.length) return;
+    const enrolled = await tx.enrollment.findMany({
+      where: { studentId, classGroupId: { in: classes.map((c) => c.classGroupId) } },
+      select: { classGroupId: true, classGroup: { select: { slots: { select: { id: true } } } } },
+    });
+    for (const e of enrolled) {
+      const chosen = classes.find((c) => c.classGroupId === e.classGroupId)?.slotIds;
+      const ids = normalizeSlotSelection(e.classGroup.slots.map((x) => x.id), chosen);
+      await tx.enrollmentSlot.deleteMany({ where: { studentId, classGroupId: e.classGroupId } });
+      if (ids.length) await tx.enrollmentSlot.createMany({ data: ids.map((slotId) => ({ studentId, classGroupId: e.classGroupId, slotId })) });
+    }
+  }
+
+  private async checkPrivateTrainings(tenantId: string, list?: PrivateTrainingInput[]) {
+    if (!list?.length) return;
+    const disc = await this.q.disciplines(tenantId);
+    const seen = new Set<string>();
+    for (const p of list) {
+      const d = disc.get(p.disciplineId);
+      if (!d) throw new BadRequestException('Modalidade inválida no treino particular.');
+      if (seen.has(d.id)) throw new BadRequestException(`Só um treino particular por modalidade (${d.name}).`);
+      seen.add(d.id);
+      p.slots.forEach(checkSlot);
+      if (p.instructorId && !(await this.prisma.instructor.count({ where: { id: p.instructorId, tenantId } })))
+        throw new BadRequestException('Instrutor inválido no treino particular.');
+    }
+  }
+
+  /**
+   * Treino particular = turma exclusiva "Particular · Nome" (capacidade 1), uma por modalidade.
+   * `list` undefined não mexe nas particulares (só renomeia, se o aluno mudou de nome).
+   */
+  private async syncPrivateTrainings(tx: Tx, tenantId: string, student: { id: string; name: string }, list: PrivateTrainingInput[] | undefined, renamed = false) {
+    const name = privateClassName(student.name);
+    const existing = await tx.classGroup.findMany({ where: { tenantId, privateStudentId: student.id }, select: { id: true, disciplineId: true } });
+    if (!list) {
+      if (renamed && existing.length) await tx.classGroup.updateMany({ where: { id: { in: existing.map((g) => g.id) } }, data: { name } });
+      return;
+    }
+    const keep = new Set(list.map((p) => p.disciplineId));
+    const gone = existing.filter((g) => !keep.has(g.disciplineId)).map((g) => g.id);
+    if (gone.length) await tx.classGroup.deleteMany({ where: { id: { in: gone } } });
+    for (const p of list) {
+      const rank = await tx.studentRank.count({ where: { studentId: student.id, disciplineId: p.disciplineId } });
+      if (!rank) throw new BadRequestException('O treino particular precisa ser de uma modalidade do aluno.');
+      const slots = p.slots.map((x) => ({ weekday: x.weekday, startMin: x.startMin, endMin: x.endMin }));
+      const ex = existing.find((g) => g.disciplineId === p.disciplineId);
+      if (ex) {
+        await tx.classSlot.deleteMany({ where: { classGroupId: ex.id } });
+        await tx.classGroup.update({ where: { id: ex.id }, data: { name, instructorId: p.instructorId || null, slots: { create: slots } } });
+        await tx.enrollment.upsert({
+          where: { studentId_classGroupId: { studentId: student.id, classGroupId: ex.id } },
+          update: {},
+          create: { studentId: student.id, classGroupId: ex.id },
+        });
+      } else {
+        await tx.classGroup.create({
+          data: {
+            tenantId, name, disciplineId: p.disciplineId, instructorId: p.instructorId || null, capacity: 1, privateStudentId: student.id,
+            slots: { create: slots }, enrollments: { create: { studentId: student.id } },
+          },
+        });
+      }
+    }
   }
 
   /** LGPD: todos os dados do aluno, para entregar a ele (portabilidade/acesso). */

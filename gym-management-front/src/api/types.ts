@@ -64,14 +64,19 @@ export interface StudentDetail {
   /** LGPD: quando o aluno/responsável autorizou o uso dos dados */
   consentAt: string | null;
   ranks: (RankView & { history: NonNullable<RankView['history']> })[];
-  classes: { id: string; name: string; color: string; instructor: string | null; days: string; time: string }[];
+  /** `slotIds` vazio = frequenta todos os horários da turma; `days`/`time` já são só os frequentados */
+  classes: { id: string; name: string; color: string; instructor: string | null; days: string; time: string; private?: boolean; slotIds?: string[] }[];
+  privateTrainings?: PrivateTraining[];
   invoices: StudentInvoices;
   nextClass?: { name: string; color: string; instructor: string | null; when: string; inText: string } | null;
 }
 
-export interface ClassSlot { id: string; weekday: number; startMin: number; endMin: number }
+/** `studentIds`: alunos ativos que frequentam este horário */
+export interface ClassSlot { id: string; weekday: number; startMin: number; endMin: number; studentIds?: string[] }
 export interface ClassGroup {
   id: string; name: string; discipline: Tag; instructor: { id: string; name: string } | null; capacity: number; count: number;
+  /** turma particular (aula exclusiva de um aluno) */
+  private?: boolean; privateStudentId?: string | null;
   slots: ClassSlot[]; days: string; time: string; students: { id: string; name: string; initials: string }[];
 }
 
@@ -131,4 +136,10 @@ export interface FamilyFinance {
   summary: { open: number; openCount: number; paidYear: number; discountYear: number };
   charges: FamilyChargeRow[];
   invoices: FamilyInvoice[];
+}
+
+/** Treino particular do aluno = turma exclusiva "Particular · Nome" */
+export interface PrivateTraining {
+  classGroupId?: string; disciplineId: string; instructorId: string | null;
+  slots: { weekday: number; startMin: number; endMin: number }[];
 }
