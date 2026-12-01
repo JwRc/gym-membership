@@ -105,8 +105,8 @@ export function ClassesPage() {
 
   const removeSlot = async (s: ClassSlot) => {
     try {
-      await del(`/classes/slots/${s.id}`);
-      toast('Horário removido');
+      const r = await del<{ warnings?: string[] }>(`/classes/slots/${s.id}`);
+      toast(['Horário removido', ...(r?.warnings ?? [])].join(' · '), !!r?.warnings?.length);
       qc.invalidateQueries();
     } catch (e) {
       toast(errMsg(e), true);
@@ -158,9 +158,11 @@ export function ClassesPage() {
                     const isSel = sel === c.id;
                     return (
                       <div key={s.id} className="cal-block" onPointerDown={(e) => startDrag(e, c, s)} onClick={(e) => e.stopPropagation()}
-                        style={{ top: ((sm - START) / 60) * PX + 1, height: ((em - sm) / 60) * PX - 2, background: soft(c.discipline.color, isSel ? 0.3 : 0.16), borderColor: soft(c.discipline.color, isSel ? 0.9 : 0.35), zIndex: dr ? 5 : 1, boxShadow: dr ? '0 8px 24px var(--shd)' : undefined }}>
+                        style={{ top: ((sm - START) / 60) * PX + 1, height: ((em - sm) / 60) * PX - 2, background: soft(c.discipline.color, isSel ? 0.3 : c.private ? 0.08 : 0.16), borderColor: soft(c.discipline.color, isSel ? 0.9 : c.private ? 0.7 : 0.35), borderStyle: c.private ? 'dashed' : undefined, zIndex: dr ? 5 : 1, boxShadow: dr ? '0 8px 24px var(--shd)' : undefined }}>
                         <div className="row gap6 ellipsis" style={{ fontWeight: 500 }}><span className="sq" style={{ width: 6, height: 6, background: c.discipline.color }} />{c.name}</div>
-                        <div className="mono" style={{ fontSize: 10.5, color: 'var(--mute)', marginTop: 2 }}>{hm(sm)}–{hm(em)} · {c.count}/{c.capacity}</div>
+                        <div className="mono" style={{ fontSize: 10.5, color: 'var(--mute)', marginTop: 2 }}>
+                          {hm(sm)}–{hm(em)} · {c.private ? 'particular' : `${s.studentIds?.length ?? c.count}/${c.capacity}`}
+                        </div>
                       </div>
                     );
                   }),
@@ -181,12 +183,16 @@ export function ClassesPage() {
                 <div className="row gap8">
                   <span className="sq" style={{ background: t.discipline.color }} />
                   <span className="grow ellipsis" style={{ fontSize: 13.5, fontWeight: 500 }}>{t.name}</span>
+                  {t.private && <span className="pill pill-gray">Particular</span>}
                   <span className="num" style={{ fontSize: 12, color: t.count >= t.capacity ? 'var(--bad)' : 'var(--mute)' }}>{t.count}/{t.capacity}</span>
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--mute2)', marginTop: 4 }}>{t.days} · {t.time} · {t.instructor?.name ?? 'Sem professor'}</div>
                 <div className="progress" style={{ marginTop: 8, height: 4 }}><div style={{ width: `${Math.min(1, t.count / t.capacity) * 100}%`, background: t.discipline.color }} /></div>
                 {sel === t.id && (
                   <div onClick={(e) => e.stopPropagation()} style={{ marginTop: 12 }}>
+                    {t.private && t.privateStudentId && (
+                      <button className="btn" style={{ height: 28, marginBottom: 10 }} onClick={() => nav(`/alunos/${t.privateStudentId}`)}>Ver aluno · editar treino particular</button>
+                    )}
                     <div className="row wrap" style={{ gap: 4 }}>
                       {t.students.map((a) => <Avatar key={a.id} name={a.name} initials={a.initials} size={26} onClick={() => nav(`/alunos/${a.id}`)} />)}
                       {!t.students.length && <span style={{ fontSize: 12, color: 'var(--mute2)' }}>Nenhum aluno matriculado.</span>}
@@ -194,7 +200,10 @@ export function ClassesPage() {
                     <div className="col gap4" style={{ marginTop: 10 }}>
                       {t.slots.map((s) => (
                         <div key={s.id} className="row between" style={{ fontSize: 12, color: 'var(--mute)' }}>
-                          <span>{WEEKDAYS[s.weekday]} · {hm(s.startMin)}–{hm(s.endMin)}</span>
+                          <span>
+                            {WEEKDAYS[s.weekday]} · {hm(s.startMin)}–{hm(s.endMin)}
+                            {!t.private && s.studentIds && s.studentIds.length !== t.count && <span style={{ color: 'var(--mute2)' }}> · {s.studentIds.length} {s.studentIds.length === 1 ? 'aluno' : 'alunos'}</span>}
+                          </span>
                           <button className="icon-btn" style={{ width: 22, height: 22 }} title="Remover horário" onClick={() => removeSlot(s)}><Icon d={ICONS.close} size={12} /></button>
                         </div>
                       ))}

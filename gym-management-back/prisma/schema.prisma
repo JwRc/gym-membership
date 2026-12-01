@@ -301,14 +301,15 @@ model Student {
   anonymizedAt     DateTime?
   createdAt        DateTime      @default(now())
 
-  user        User?
-  ranks       StudentRank[]
-  promotions  Promotion[]
-  enrollments Enrollment[]
-  attendances Attendance[]
-  invoices    Invoice[]
-  sales       Sale[]
-  guardianOf  Guardian?
+  user           User?
+  ranks          StudentRank[]
+  promotions     Promotion[]
+  enrollments    Enrollment[]
+  privateClasses ClassGroup[]  @relation("PrivateClasses")
+  attendances    Attendance[]
+  invoices       Invoice[]
+  sales          Sale[]
+  guardianOf     Guardian?
 
   @@unique([tenantId, email])
   @@index([tenantId, status])
@@ -409,40 +410,59 @@ model Promotion {
 }
 
 model ClassGroup {
-  id           String           @id @default(cuid())
-  tenantId     String
-  tenant       Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
-  disciplineId String
-  discipline   Discipline       @relation(fields: [disciplineId], references: [id], onDelete: Cascade)
-  instructorId String?
-  instructor   Instructor?      @relation(fields: [instructorId], references: [id], onDelete: SetNull)
-  name         String
-  capacity     Int
-  slots        ClassSlot[]
-  enrollments  Enrollment[]
-  attendances  Attendance[]
-  plans        PlanClassGroup[]
+  id               String           @id @default(cuid())
+  tenantId         String
+  tenant           Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  disciplineId     String
+  discipline       Discipline       @relation(fields: [disciplineId], references: [id], onDelete: Cascade)
+  instructorId     String?
+  instructor       Instructor?      @relation(fields: [instructorId], references: [id], onDelete: SetNull)
+  name             String
+  capacity         Int
+  /// Turma particular (aula exclusiva) deste aluno
+  privateStudentId String?
+  privateStudent   Student?         @relation("PrivateClasses", fields: [privateStudentId], references: [id], onDelete: Cascade)
+  slots            ClassSlot[]
+  enrollments      Enrollment[]
+  attendances      Attendance[]
+  plans            PlanClassGroup[]
 
   @@index([tenantId])
+  @@index([privateStudentId])
 }
 
 model ClassSlot {
-  id           String     @id @default(cuid())
+  id           String           @id @default(cuid())
   classGroupId String
-  classGroup   ClassGroup @relation(fields: [classGroupId], references: [id], onDelete: Cascade)
+  classGroup   ClassGroup       @relation(fields: [classGroupId], references: [id], onDelete: Cascade)
   weekday      Int // 0 = segunda … 5 = sábado
   startMin     Int // minutos desde 00:00
   endMin       Int
+  enrollments  EnrollmentSlot[]
 }
 
 model Enrollment {
   studentId    String
-  student      Student    @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  student      Student          @relation(fields: [studentId], references: [id], onDelete: Cascade)
   classGroupId String
-  classGroup   ClassGroup @relation(fields: [classGroupId], references: [id], onDelete: Cascade)
-  createdAt    DateTime   @default(now())
+  classGroup   ClassGroup       @relation(fields: [classGroupId], references: [id], onDelete: Cascade)
+  createdAt    DateTime         @default(now())
+  /// Horários escolhidos. Vazio = frequenta todos os horários da turma.
+  slots        EnrollmentSlot[]
 
   @@id([studentId, classGroupId])
+}
+
+/// Horário da turma que o aluno frequenta (matrícula parcial)
+model EnrollmentSlot {
+  studentId    String
+  classGroupId String
+  enrollment   Enrollment @relation(fields: [studentId, classGroupId], references: [studentId, classGroupId], onDelete: Cascade)
+  slotId       String
+  slot         ClassSlot  @relation(fields: [slotId], references: [id], onDelete: Cascade)
+
+  @@id([studentId, slotId])
+  @@index([slotId])
 }
 
 model Attendance {

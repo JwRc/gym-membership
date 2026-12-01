@@ -4,7 +4,8 @@ import { useQuery } from '@tanstack/react-query';
 import { get, patch, post } from '../api/client';
 import type { ClassGroup, DisciplineT, Plan, StudentDetail, StudentStatus } from '../api/types';
 import { Alert, DateInput, Field, Modal } from '../components/ui';
-import { moneyInput, parseMoney } from '../lib/format';
+import { SlotFields, type SlotValue } from '../components/SlotFields';
+import { WEEKDAYS, WEEKDAYS_SHORT, hm, moneyInput, parseMoney } from '../lib/format';
 import { soft } from '../lib/theme';
 import { useMutate } from './useMutate';
 
@@ -12,6 +13,11 @@ interface TenantT {
   dueDays: number[];
 }
 type Saved = { id: string; warnings?: string[] };
+/** turma → horários escolhidos ([] = todos) */
+type Sel = Record<string, string[]>;
+type Priv = Record<string, { instructorId: string; slots: SlotValue[] }>;
+const overlaps = (a: SlotValue, b: SlotValue) => a.weekday === b.weekday && a.startMin < b.endMin && b.startMin < a.endMin;
+const slotKey = (d: string, s: SlotValue) => `${d}|${s.weekday}|${s.startMin}|${s.endMin}`;
 const withWarnings = (msg: string) => (r: Saved) => [msg, ...(r.warnings ?? [])].join(' · ');
 
 /** Com `family`, cadastra o aluno já como membro dela (e-mail opcional). */
@@ -20,7 +26,7 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
   const editing = !!student;
   const inFamily = !!family || !!student?.family;
   const disc = useQuery({ queryKey: ['disciplines'], queryFn: () => get<{ disciplines: DisciplineT[] }>('/disciplines') });
-  const classes = useQuery({ queryKey: ['classes'], queryFn: () => get<{ classes: ClassGroup[] }>('/classes') });
+  const classes = useQuery({ queryKey: ['classes'], queryFn: () => get<{ classes: ClassGroup[]; instructors: { id: string; name: string }[] }>('/classes') });
   const tenant = useQuery({ queryKey: ['tenant'], queryFn: () => get<TenantT>('/tenant') });
   const plansQ = useQuery({ queryKey: ['plans'], queryFn: () => get<{ plans: Plan[] }>('/plans') });
   // arquivado só aparece se for o plano atual do aluno
@@ -45,12 +51,60 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
   const existing = new Set(student?.ranks.map((r) => r.discipline.id) ?? []);
   const [ranks, setRanks] = useState<Record<string, number>>({});
-  const [classIds, setClassIds] = useState<string[]>(student?.classes.map((c) => c.id) ?? []);
+  const [sel, setSel] = useState<Sel>(() => Object.fromEntries((student?.classes ?? []).filter((c) => !c.private).map((c) => [c.id, c.slotIds ?? []])));
+  const classIds = Object.keys(sel);
+  const [priv, setPriv] = useState<Priv>(() =>
+    Object.fromEntries((student?.privateTrainings ?? []).map((p) => [p.disciplineId, { instructorId: p.instructorId ?? '', slots: p.slots }])),
+  );
+  // sugestões de turma existente que o usuário dispensou ("manter particular")
+  const [kept, setKept] = useState<Set<string>>(new Set());
   const m = useMutate();
 
   const discs = disc.data?.disciplines ?? [];
   const chosen = new Set([...existing, ...Object.keys(ranks)]);
   const plan = plans.find((p) => p.id === f.planId);
+  const allClasses = classes.data?.classes ?? [];
+  const instructors = classes.data?.instructors ?? [];
+
+  /** Liga/desliga um horário da turma; sem nenhum, o aluno sai da turma. */
+  const toggleSlot = (c: ClassGroup, slotId: string) => {
+    const cur = sel[c.id]?.length ? sel[c.id] : c.slots.map((x) => x.id);
+    const next = cur.includes(slotId) ? cur.filter((x) => x !== slotId) : [...cur, slotId];
+    const s = { ...sel };
+    if (!next.length) delete s[c.id];
+    else s[c.id] = next.length === c.slots.length ? [] : next;
+    setSel(s);
+  };
+
+  // treino particular
+  const setP = (d: string, p: Priv[string] | null) => {
+    const x = { ...priv };
+    if (p && p.slots.length) x[d] = p;
+    else delete x[d];
+    setPriv(x);
+  };
+  const togglePriv = (d: DisciplineT) =>
+    setP(d.id, priv[d.id] ? null : { instructorId: d.instructor?.id ?? '', slots: [{ weekday: 0, startMin: 7 * 60, endMin: 8 * 60 }] });
+  const addPrivSlot = (d: string) => {
+    const p = priv[d];
+    const last = p.slots[p.slots.length - 1];
+    setP(d, { ...p, slots: [...p.slots, { ...last, weekday: (last.weekday + 1) % WEEKDAYS.length }] });
+  };
+  /** Turmas comuns da mesma modalidade nesse horário (sugestão de matricular nelas). */
+  const suggestions = (d: string, s: SlotValue) =>
+    kept.has(slotKey(d, s))
+      ? []
+      : allClasses
+          .filter((c) => !c.private && c.discipline.id === d)
+          .flatMap((c) => c.slots.filter((x) => overlaps(x, s)).map((x) => ({ c, slot: x })))
+          .filter(({ c, slot }) => !(c.id in sel && (!sel[c.id].length || sel[c.id].includes(slot.id))));
+  /** Troca o horário particular pela turma existente. */
+  const enrollInstead = (d: string, i: number, c: ClassGroup, slotId: string) => {
+    const cur = sel[c.id];
+    const next = cur === undefined ? [slotId] : !cur.length ? [] : [...new Set([...cur, slotId])];
+    setSel({ ...sel, [c.id]: next.length === c.slots.length ? [] : next });
+    setP(d, { ...priv[d], slots: priv[d].slots.filter((_, j) => j !== i) });
+  };
 
   /** Escolher plano: mensalidade, modalidades e turmas do plano (o servidor aplica o mesmo ao salvar). */
   const choosePlan = (id: string) => {
@@ -66,7 +120,7 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
     const enrolled = new Set(student?.classes.map((c) => c.id));
     const keep = classIds.filter((c) => !prev?.classGroups.some((x) => x.id === c) || nextClasses.has(c));
     const add = [...nextClasses].filter((c) => !keep.includes(c) && (enrolled.has(c) || (all.find((g) => g.id === c)?.count ?? 0) < (all.find((g) => g.id === c)?.capacity ?? Infinity)));
-    setClassIds([...keep, ...add]);
+    setSel(Object.fromEntries([...keep.map((c) => [c, sel[c]]), ...add.map((c) => [c, []])]));
     set({ planId: id, ...(next ? { fee: moneyInput(next.price) } : {}) });
   };
 
@@ -82,7 +136,10 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
       email: f.email.trim() || (inFamily ? (editing ? null : undefined) : f.email), phone: f.phone || undefined,
       monthlyFee, dueDay: Number(f.dueDay), planId: editing ? f.planId || null : f.planId || undefined, medicalNotes: f.medicalNotes || undefined,
       guardianName: f.guardianName || undefined, guardianRelation: f.guardianRelation || undefined, guardianPhone: f.guardianPhone || undefined,
-      classGroupIds: classIds,
+      classes: Object.entries(sel).map(([classGroupId, slotIds]) => ({ classGroupId, slotIds })),
+      privateTrainings: Object.entries(priv)
+        .filter(([d]) => chosen.has(d))
+        .map(([disciplineId, p]) => ({ disciplineId, instructorId: p.instructorId || null, slots: p.slots })),
       consent: f.consent,
     };
     const newRanks = Object.entries(ranks).map(([disciplineId, levelOrder]) => ({ disciplineId, levelOrder }));
@@ -163,17 +220,43 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
         </div>
       </Field>
 
-      <Field label="Turmas">
+      <Field label="Turmas" hint={classIds.length ? 'Clique nos horários para escolher só alguns dias da turma.' : undefined}>
         <div className="row wrap gap6">
-          {(classes.data?.classes ?? []).filter((c) => chosen.has(c.discipline.id)).map((c) => {
-            const on = classIds.includes(c.id);
+          {allClasses.filter((c) => !c.private && chosen.has(c.discipline.id)).map((c) => {
+            const on = c.id in sel;
             const full = !on && c.count >= c.capacity;
             return (
               <div key={c.id} className={'chip' + (on ? ' on' : '')} title={`${c.days} · ${c.time}`}
-                style={{ ...(on ? { borderColor: c.discipline.color, background: soft(c.discipline.color) } : {}), opacity: full ? 0.45 : 1, cursor: full ? 'not-allowed' : 'pointer' }}
-                onClick={() => !full && setClassIds(on ? classIds.filter((x) => x !== c.id) : [...classIds, c.id])}>
+                style={{ ...(on ? { borderColor: c.discipline.color, background: soft(c.discipline.color) } : {}), opacity: full ? 0.45 : 1, cursor: full ? 'not-allowed' : 'pointer', flexWrap: 'wrap', height: 'auto', minHeight: 30, paddingBlock: 4 }}
+                onClick={() => {
+                  if (full) return;
+                  const s = { ...sel };
+                  if (on) delete s[c.id];
+                  else s[c.id] = [];
+                  setSel(s);
+                }}>
                 {c.name}
-                <span style={{ fontSize: 11.5, color: 'var(--mute)' }}>{c.days} · {c.time}</span>
+                {on && c.slots.length > 1 ? (
+                  <span className="row gap6" style={{ flexWrap: 'wrap' }}>
+                    {c.slots.map((x) => {
+                      const att = !sel[c.id].length || sel[c.id].includes(x.id);
+                      return (
+                        <span key={x.id} title={att ? 'Frequenta este horário' : 'Não frequenta este horário'}
+                          onClick={(e) => { e.stopPropagation(); toggleSlot(c, x.id); }}
+                          style={{
+                            fontSize: 11.5, padding: '1px 7px', borderRadius: 999, cursor: 'pointer',
+                            border: `1px solid ${att ? c.discipline.color : 'var(--bd2)'}`,
+                            background: att ? 'var(--card)' : 'transparent', color: att ? 'var(--text)' : 'var(--mute2)',
+                            textDecoration: att ? 'none' : 'line-through',
+                          }}>
+                          {WEEKDAYS_SHORT[x.weekday]} {hm(x.startMin)}
+                        </span>
+                      );
+                    })}
+                  </span>
+                ) : (
+                  <span style={{ fontSize: 11.5, color: 'var(--mute)' }}>{c.days} · {c.time}</span>
+                )}
                 <span style={{ fontSize: 11, color: 'var(--mute2)' }}>{c.count}/{c.capacity}</span>
               </div>
             );
@@ -181,6 +264,54 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
           {!chosen.size && <span style={{ fontSize: 12.5, color: 'var(--mute2)' }}>Escolha uma modalidade para ver as turmas.</span>}
         </div>
       </Field>
+
+      {chosen.size > 0 && (
+        <Field label="Treino particular" hint={!classIds.length && !Object.keys(priv).length ? 'Sem turma? Defina um horário de treino particular: o sistema cria uma turma exclusiva para o aluno.' : undefined}>
+          <div className="col gap8">
+            {discs.filter((d) => chosen.has(d.id)).map((d) => {
+              const p = priv[d.id];
+              return (
+                <div key={d.id} className="col gap8">
+                  <div className="row gap10">
+                    <div className={'chip' + (p ? ' on' : '')} style={{ ...(p ? { borderColor: d.color, background: soft(d.color) } : {}), minWidth: 150 }} onClick={() => togglePriv(d)}>
+                      <span className="sq" style={{ width: 7, height: 7, background: d.color }} />Particular de {d.name}
+                    </div>
+                    {p && (
+                      <select className="input" style={{ width: 200, height: 32 }} value={p.instructorId} onChange={(e) => setP(d.id, { ...p, instructorId: e.target.value })}>
+                        <option value="">Sem professor</option>
+                        {instructors.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                      </select>
+                    )}
+                  </div>
+                  {p?.slots.map((s, i) => (
+                    <div key={i} className="col gap6" style={{ paddingLeft: 12 }}>
+                      <div className="row gap8">
+                        <SlotFields labels={false} value={s} onChange={(v) => setP(d.id, { ...p, slots: p.slots.map((x, j) => (j === i ? v : x)) })} />
+                        <button className="btn" style={{ height: 32 }} title="Remover horário" onClick={() => setP(d.id, { ...p, slots: p.slots.filter((_, j) => j !== i) })}>Remover</button>
+                      </div>
+                      {suggestions(d.id, s).map(({ c, slot }) => {
+                        const full = !(c.id in sel) && c.count >= c.capacity;
+                        return (
+                          <Alert warn key={slot.id}>
+                            Já existe a turma <b>{c.name}</b> nesse horário ({WEEKDAYS_SHORT[slot.weekday]} {hm(slot.startMin)}–{hm(slot.endMin)}){full ? ', mas está lotada' : ''}.{' '}
+                            {!full && <button className="btn" style={{ height: 26, marginLeft: 6 }} onClick={() => enrollInstead(d.id, i, c, slot.id)}>Matricular nela</button>}
+                            <button className="btn" style={{ height: 26, marginLeft: 6 }} onClick={() => setKept(new Set([...kept, slotKey(d.id, s)]))}>Manter particular</button>
+                          </Alert>
+                        );
+                      })}
+                    </div>
+                  ))}
+                  {p && (
+                    <div style={{ paddingLeft: 12 }}>
+                      <button className="btn" style={{ height: 30 }} onClick={() => addPrivSlot(d.id)}>+ horário</button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </Field>
+      )}
 
       {editing && (
         <Field label="Status">

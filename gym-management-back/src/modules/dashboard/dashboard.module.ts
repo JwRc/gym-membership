@@ -5,6 +5,7 @@ import { PrismaService } from '../../common/prisma.service';
 import { CacheService } from '../../common/cache/cache.module';
 import { brDate, dateOnly, hm, money, nowMinutes, today, weekdayMon0 } from '../../common/util';
 import { invoiceState } from '../../domain/invoices';
+import { attendsSlot } from '../../domain/schedule';
 import { AcademyQueries } from '../shared/academy.queries';
 import { FinanceModule, FinanceService } from '../finance/finance.module';
 
@@ -37,7 +38,7 @@ export class DashboardService {
           slots: true,
           discipline: { select: { color: true } },
           instructor: { select: { name: true } },
-          _count: { select: { enrollments: { where: { student: { status: 'ACTIVE' } } } } },
+          enrollments: { where: { student: { status: 'ACTIVE' } }, select: { slots: { select: { slotId: true } } } },
         },
       }),
     ]);
@@ -78,7 +79,7 @@ export class DashboardService {
         const mins = s.startMin - now;
         return {
           id: s.id, classId: g.id, name: g.name, color: g.discipline.color, instructor: g.instructor?.name ?? null,
-          start: hm(s.startMin), end: hm(s.endMin), count: g._count.enrollments, capacity: g.capacity, state,
+          start: hm(s.startMin), end: hm(s.endMin), count: g.enrollments.filter((e) => attendsSlot(e.slots.map((x) => x.slotId), s.id)).length, capacity: g.capacity, state,
           label: state === 'done' ? 'Encerrada' : state === 'live' ? 'Agora' : mins <= 90 ? `Em ${mins} min` : `Às ${hm(s.startMin)}`,
         };
       });

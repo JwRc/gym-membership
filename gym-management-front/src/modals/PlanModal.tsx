@@ -21,7 +21,7 @@ export function PlanModal({ plan, onClose }: { plan?: Plan; onClose: () => void 
   const m = useMutate();
 
   const discs = disc.data?.disciplines ?? [];
-  const groups = (classes.data?.classes ?? []).filter((c) => discIds.includes(c.discipline.id));
+  const groups = (classes.data?.classes ?? []).filter((c) => !c.private && discIds.includes(c.discipline.id));
   const before = { d: new Set(plan?.disciplines.map((d) => d.id)), c: new Set(plan?.classGroups.map((c) => c.id)) };
   const addedSomething = !!plan && (discIds.some((id) => !before.d.has(id)) || classIds.some((id) => !before.c.has(id)));
   const current = plan?.students.length ?? 0;
