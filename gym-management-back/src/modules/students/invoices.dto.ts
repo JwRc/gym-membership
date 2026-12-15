@@ -1,4 +1,4 @@
-import { IsBoolean, IsEnum, IsIn, IsInt, IsNumber, IsOptional, IsString, Max, Min } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsInt, IsISO8601, IsNumber, IsOptional, IsString, Matches, Max, Min } from 'class-validator';
 import { PaymentMethod } from '@prisma/client';
 
 export class LaunchInvoicesDto {
@@ -15,6 +15,20 @@ export class LaunchInvoicesDto {
 export class PayInvoiceDto {
   @IsEnum(PaymentMethod) method: PaymentMethod;
   @IsOptional() @IsString() paidAt?: string;
+}
+
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const BAD_DATE = { message: 'Informe uma data válida.' };
+
+/** Edição de mensalidade: só o que for enviado muda. */
+export class UpdateInvoiceDto {
+  /** valor final (líquido, já com o desconto família) */
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Informe um valor válido.' }) @Min(0, { message: 'Informe um valor válido.' }) amount?: number;
+  @IsOptional() @Matches(DATE, BAD_DATE) @IsISO8601({ strict: true }, BAD_DATE) dueDate?: string;
+  @IsOptional() @Matches(DATE, BAD_DATE) @IsISO8601({ strict: true }, BAD_DATE) paidAt?: string;
+  @IsOptional() @IsEnum(PaymentMethod) method?: PaymentMethod;
+  /** estorna o pagamento: a mensalidade volta para em aberto */
+  @IsOptional() @IsBoolean() reopen?: boolean;
 }
 
 export class GenerateInvoicesDto {

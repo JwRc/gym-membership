@@ -44,7 +44,8 @@ export interface StudentRow {
 export type InvoiceState = 'paid' | 'overdue' | 'grace' | 'today' | 'upcoming' | 'exempt';
 export interface InvoiceRow {
   id: string; ref: string; year: number; month: number; dueDate: string; amount: number; paidAt: string | null; method: string | null;
-  state: InvoiceState; label: string; manual: boolean; canPay: boolean;
+  methodCode: PaymentMethod | null;
+  state: InvoiceState; label: string; manual: boolean; canPay: boolean; canEdit: boolean; canDelete: boolean;
   /** valor cheio e desconto família (gross = amount + discount) */
   gross: number; discount: number; discountNote: string | null;
   /** faz parte da cobrança consolidada da família: paga-se pela família */
@@ -82,8 +83,11 @@ export interface ClassGroup {
 
 export interface FinanceRowT {
   id: string; date: string; description: string; note: string | null; category: string; type: 'INCOME' | 'EXPENSE'; amount: number;
-  status: 'paid' | 'pending' | 'overdue'; source: string; studentId?: string;
+  status: 'paid' | 'pending' | 'overdue'; source: 'MANUAL' | 'INVOICE' | 'SALE' | 'INVOICE_GROUP'; studentId?: string;
+  /** mensalidades por trás da linha (uma, ou todas as do grupo) */
+  invoices?: FinanceInvoiceItem[];
 }
+export interface FinanceInvoiceItem { id: string; studentId: string; name: string; amount: number; canEdit: boolean }
 export interface FinanceSummary {
   income: number; expense: number; incomeOpen: number; incomeOverdue: number; expenseOpen: number; balance: number; forecast: number; incomeAll: number; expenseAll: number;
 }

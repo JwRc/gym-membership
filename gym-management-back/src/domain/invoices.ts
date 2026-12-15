@@ -14,6 +14,11 @@ export const INVOICE_LABEL: Record<InvoiceState, string> = {
 
 type Inv = Pick<Invoice, 'status' | 'dueDate'>;
 
+/** Isenta não se edita; paga dentro da cobrança da família também não (o pagamento é da cobrança). */
+export function canEditInvoice(inv: Pick<Invoice, 'status' | 'familyChargeId'>): boolean {
+  return inv.status !== 'EXEMPT' && !(inv.status === 'PAID' && inv.familyChargeId);
+}
+
 /** Estado efetivo considerando a data de hoje e a tolerância da academia. */
 export function invoiceState(inv: Inv, today: Date, toleranceDays: number): InvoiceState {
   if (inv.status === 'PAID') return 'paid';

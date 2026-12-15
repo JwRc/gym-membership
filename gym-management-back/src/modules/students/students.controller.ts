@@ -1,10 +1,10 @@
-import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
 import { Can, CurrentUser, NoAutoAudit } from '../../common/auth/decorators';
 import { AuthUser } from '../../common/auth/auth.types';
 import { StudentsService } from './students.service';
 import { InvoicesService } from './invoices.service';
 import { CreateStudentDto, ListStudentsQuery, UpdateStudentDto } from './students.dto';
-import { LaunchInvoicesDto, PayInvoiceDto } from './invoices.dto';
+import { LaunchInvoicesDto, PayInvoiceDto, UpdateInvoiceDto } from './invoices.dto';
 
 @Can('students.read')
 @Controller()
@@ -57,5 +57,16 @@ export class StudentsController {
   @Can('invoices.write') @Post('invoices/:id/pay')
   pay(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() dto: PayInvoiceDto) {
     return this.invoices.pay(u.tenantId, id, dto);
+  }
+
+  // auditoria própria, com os valores de antes e depois
+  @Can('invoices.write') @NoAutoAudit() @Patch('invoices/:id')
+  updateInvoice(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() dto: UpdateInvoiceDto) {
+    return this.invoices.update(u, id, dto);
+  }
+
+  @Can('invoices.write') @NoAutoAudit() @Delete('invoices/:id')
+  removeInvoice(@CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.invoices.remove(u, id);
   }
 }

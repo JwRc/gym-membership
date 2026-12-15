@@ -1,11 +1,13 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { Family, InvoiceStatus, Prisma, StudentStatus, Tenant } from '@prisma/client';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { Family, Invoice, InvoiceStatus, Prisma, StudentStatus, Tenant } from '@prisma/client';
+import { AuditService } from '../../common/audit/audit.module';
+import { AuthUser } from '../../common/auth/auth.types';
 import { PrismaService } from '../../common/prisma.service';
 import { MONTHS, PAYMENT_LABEL, addDays, brDate, dateOnly, diffDays, iso, money, num, today, ymd } from '../../common/util';
-import { INVOICE_LABEL, invoiceState } from '../../domain/invoices';
+import { INVOICE_LABEL, canEditInvoice, invoiceState } from '../../domain/invoices';
 import { DiscountRule, MemberAmount, effectiveRule, familyAmounts } from '../../domain/family-discount';
 import { AcademyQueries } from '../shared/academy.queries';
-import { LaunchInvoicesDto, PayInvoiceDto } from './invoices.dto';
+import { LaunchInvoicesDto, PayInvoiceDto, UpdateInvoiceDto } from './invoices.dto';
 
 type Db = Prisma.TransactionClient | PrismaService;
 export const OPEN_STATUS: InvoiceStatus[] = ['PENDING', 'OVERDUE'];
@@ -32,6 +34,11 @@ export function familyRule(tenant: Parameters<typeof tenantRule>[0], f: Family):
   );
 }
 
+/** Campos que importam na auditoria de edição/exclusão. */
+const auditView = (i: Pick<Invoice, 'amount' | 'dueDate' | 'status' | 'paidAt' | 'paymentMethod'>) => ({
+  amount: num(i.amount), dueDate: iso(i.dueDate), status: i.status, paidAt: iso(i.paidAt), method: i.paymentMethod,
+});
+
 const consolidated = (f: Family) => f.billingMode === 'CONSOLIDATED' && f.dueDay != null;
 
 @Injectable()
@@ -39,6 +46,7 @@ export class InvoicesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly q: AcademyQueries,
+    private readonly audit: AuditService,
   ) {}
 
   /** Mensalidades do aluno + resumo (telas "Financeiro do aluno" e portal). */
@@ -65,12 +73,15 @@ export class InvoicesService {
         discountNote: i.discountNote,
         paidAt: iso(i.paidAt),
         method: i.paymentMethod ? PAYMENT_LABEL[i.paymentMethod] : null,
+        methodCode: i.paymentMethod,
         state,
         label: state === 'overdue' ? `Atrasado · ${diffDays(i.dueDate, t)} dias` : INVOICE_LABEL[state],
         manual: i.manual,
         /** mensalidade dentro da cobrança consolidada: paga-se pela família */
         charge: i.familyCharge ? { id: i.familyCharge.id, familyId: i.familyCharge.familyId, familyName: i.familyCharge.family.name } : null,
         canPay: ['overdue', 'grace', 'today', 'upcoming'].includes(state) && !i.familyCharge,
+        canEdit: canEditInvoice(i),
+        canDelete: OPEN_STATUS.includes(i.status) && !i.familyCharge,
       };
     });
     const paidYear = rows.filter((r) => r.state === 'paid' && r.paidAt?.startsWith(String(year)));
@@ -136,6 +147,87 @@ export class InvoicesService {
       await this.paymentTx(tx, tenantId, inv.id, inv.student.name, `${MONTHS[inv.month - 1]} ${inv.year}`, num(inv.amount), paidAt);
       return { id: updated.id, status: updated.status, paidAt: iso(updated.paidAt) };
     });
+  }
+
+  /**
+   * Corrige uma mensalidade. Paga: o lançamento do financeiro acompanha; `reopen` estorna.
+   * Dentro da cobrança da família só o valor muda (vencimento e pagamento são da cobrança).
+   */
+  async update(user: AuthUser, invoiceId: string, dto: UpdateInvoiceDto) {
+    const { tenantId } = user;
+    const inv = await this.invoiceOr404(tenantId, invoiceId);
+    const paid = inv.status === 'PAID';
+    if (inv.status === 'EXEMPT') throw new BadRequestException('Mensalidade isenta (matrícula trancada).');
+    if (inv.familyCharge) {
+      const family = inv.familyCharge.family.name;
+      if (paid) throw new BadRequestException(`Esta mensalidade foi paga pela cobrança da família (${family}) e não pode ser editada.`);
+      if (dto.dueDate || dto.paidAt || dto.method || dto.reopen)
+        throw new BadRequestException(`Esta mensalidade faz parte da cobrança da família (${family}). Só o valor pode ser editado.`);
+    }
+    if (dto.reopen && !paid) throw new BadRequestException('Essa mensalidade já está em aberto.');
+    const staysPaid = paid && !dto.reopen;
+    if (!staysPaid && (dto.paidAt || dto.method)) throw new BadRequestException('Data e forma de pagamento só valem para mensalidade paga.');
+
+    const amount = dto.amount ?? num(inv.amount);
+    const dueDate = dto.dueDate ? dateOnly(dto.dueDate) : inv.dueDate;
+    const data: Prisma.InvoiceUpdateManyMutationInput = { amount, dueDate };
+    if (staysPaid) {
+      if (dto.paidAt) data.paidAt = dateOnly(dto.paidAt);
+      if (dto.method) data.paymentMethod = dto.method;
+    } else if (dto.reopen || dto.dueDate) {
+      const { lateToleranceDays } = await this.q.tenant(tenantId);
+      data.status = diffDays(dueDate, today()) > lateToleranceDays ? 'OVERDUE' : 'PENDING';
+      data.paidAt = null;
+      data.paymentMethod = null;
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const r = await tx.invoice.updateMany({ where: this.unchanged(inv), data });
+      if (!r.count) throw new ConflictException('Essa mensalidade acabou de ser alterada. Atualize a página e tente de novo.');
+      const cur = await tx.invoice.findUniqueOrThrow({ where: { id: inv.id } });
+      if (dto.reopen) await tx.transaction.deleteMany({ where: { invoiceId: inv.id } });
+      else if (staysPaid) {
+        const date = cur.paidAt ?? today();
+        const t = await tx.transaction.updateMany({ where: { invoiceId: inv.id }, data: { amount, date } });
+        if (!t.count) await this.paymentTx(tx, tenantId, inv.id, inv.student.name, `${MONTHS[inv.month - 1]} ${inv.year}`, amount, date);
+      }
+      return cur;
+    });
+    await this.audit.record({
+      tenantId, userId: user.sub, action: dto.reopen ? 'invoices.reopen' : 'invoices.update', entity: 'invoices', entityId: inv.id,
+      meta: { before: auditView(inv), after: auditView(updated) },
+    });
+    return { id: updated.id, status: updated.status };
+  }
+
+  /** Exclui uma mensalidade lançada por engano (só em aberto e fora da cobrança da família). */
+  async remove(user: AuthUser, invoiceId: string) {
+    const inv = await this.invoiceOr404(user.tenantId, invoiceId);
+    if (inv.familyCharge)
+      throw new BadRequestException(`Esta mensalidade faz parte da cobrança da família (${inv.familyCharge.family.name}) e não pode ser excluída.`);
+    if (inv.status === 'PAID') throw new BadRequestException('Mensalidade paga não pode ser excluída. Estorne o pagamento antes.');
+    if (!OPEN_STATUS.includes(inv.status)) throw new BadRequestException('Só mensalidades em aberto podem ser excluídas.');
+    const r = await this.prisma.invoice.deleteMany({ where: this.unchanged(inv) });
+    if (!r.count) throw new ConflictException('Essa mensalidade acabou de ser alterada. Atualize a página e tente de novo.');
+    await this.audit.record({
+      tenantId: user.tenantId, userId: user.sub, action: 'invoices.delete', entity: 'invoices', entityId: inv.id,
+      meta: { studentId: inv.studentId, year: inv.year, month: inv.month, before: auditView(inv) },
+    });
+    return { ok: true };
+  }
+
+  private async invoiceOr404(tenantId: string, id: string) {
+    const inv = await this.prisma.invoice.findFirst({
+      where: { id, tenantId },
+      include: { student: { select: { name: true } }, familyCharge: { select: { family: { select: { name: true } } } } },
+    });
+    if (!inv) throw new NotFoundException('Mensalidade não encontrada.');
+    return inv;
+  }
+
+  /** Filtro de escrita: só casa se ninguém pagou, estornou ou mudou a cobrança desde a leitura. */
+  private unchanged(inv: Pick<Invoice, 'id' | 'tenantId' | 'status' | 'familyChargeId'>): Prisma.InvoiceWhereInput {
+    return { id: inv.id, tenantId: inv.tenantId, status: inv.status, familyChargeId: inv.familyChargeId };
   }
 
   private paymentTx(tx: Prisma.TransactionClient, tenantId: string, invoiceId: string, name: string, ref: string, amount: number, date: Date) {
