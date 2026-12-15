@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { get, patch, post, put } from '../api/client';
+import { del, get, patch, post, put } from '../api/client';
 import type { FinanceRowT, PaymentMethod, StudentDetail } from '../api/types';
 import { Alert, Belt, DateInput, Field, Modal, Seg } from '../components/ui';
-import { MONTHS, PAYMENT_OPTIONS, brl, moneyInput, parseMoney, todayISO } from '../lib/format';
+import { MONTHS, PAYMENT_OPTIONS, br, brl, moneyInput, parseMoney, todayISO } from '../lib/format';
 import { useMutate } from './useMutate';
 
 const CATS = {
@@ -11,7 +11,7 @@ const CATS = {
   EXPENSE: ['Aluguel', 'Custo de produtos', 'Folha de pagamento', 'Contas de consumo', 'Manutenção', 'Equipamentos', 'Serviços', 'Marketing'],
 };
 
-/** Novo lançamento; com `tx`, edita um lançamento manual. */
+/** Novo lançamento; com `tx`, edita ou exclui um lançamento manual. */
 export function TransactionModal({ tx, onClose }: { tx?: FinanceRowT; onClose: () => void }) {
   const [type, setType] = useState<'INCOME' | 'EXPENSE'>(tx?.type ?? 'EXPENSE');
   const [description, setDesc] = useState(tx?.description ?? '');
@@ -30,8 +30,20 @@ export function TransactionModal({ tx, onClose }: { tx?: FinanceRowT; onClose: (
     const body = { type, description, amount, date, category, status };
     if (await m.run(() => (tx ? patch(`/finance/transactions/${tx.id}`, { ...body, note }) : post('/finance/transactions', body)), tx ? 'Lançamento atualizado' : 'Lançamento salvo')) onClose();
   };
+  const [confirming, setConfirming] = useState(false);
+  const remove = async () => {
+    if (await m.run(() => del(`/finance/transactions/${tx!.id}`), 'Lançamento excluído')) onClose();
+  };
+  if (tx && confirming)
+    return (
+      <Modal title="Excluir lançamento" sub={tx.description} width={440} onClose={onClose}
+        footer={<><button className="btn" onClick={() => { setConfirming(false); m.setErr(null); }}>Voltar</button><button className="btn btn-danger" disabled={m.busy} onClick={remove}>Excluir lançamento</button></>}>
+        <div style={{ fontSize: 13.5 }}>A {tx.type === 'INCOME' ? 'entrada' : 'saída'} de {brl(tx.amount)}, com data de {br(tx.date)}, será apagada. Essa ação não pode ser desfeita.</div>
+        {m.err && <Alert>{m.err}</Alert>}
+      </Modal>
+    );
   return (
-    <Modal title={tx ? 'Editar lançamento' : 'Novo lançamento'} onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancelar</button><button className="btn btn-primary" disabled={m.busy} onClick={save}>{tx ? 'Salvar' : 'Salvar lançamento'}</button></>}>
+    <Modal title={tx ? 'Editar lançamento' : 'Novo lançamento'} onClose={onClose} footer={<>{tx && <button className="btn" style={{ marginRight: 'auto', color: 'var(--bad)' }} disabled={m.busy} onClick={() => { setConfirming(true); m.setErr(null); }}>Excluir</button>}<button className="btn" onClick={onClose}>Cancelar</button><button className="btn btn-primary" disabled={m.busy} onClick={save}>{tx ? 'Salvar' : 'Salvar lançamento'}</button></>}>
       <Seg large value={type} onChange={(v) => { setType(v); setCat(CATS[v][0]); }} options={[{ v: 'INCOME', label: 'Entrada' }, { v: 'EXPENSE', label: 'Saída' }]} />
       <Field label="Descrição"><input className="input" value={description} onChange={(e) => setDesc(e.target.value)} placeholder="Ex.: Aluguel de novembro" autoFocus /></Field>
       {tx && <Field label="Observação"><input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="Opcional" /></Field>}

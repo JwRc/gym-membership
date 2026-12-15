@@ -195,10 +195,14 @@ export class FinanceService {
     return { id };
   }
 
-  async remove(tenantId: string, id: string) {
+  async remove(user: AuthUser, id: string) {
+    const { tenantId } = user;
     const x = await this.prisma.transaction.findFirst({ where: { id, tenantId, source: 'MANUAL' } });
     if (!x) throw new NotFoundException('Lançamento não encontrado.');
     await this.prisma.transaction.delete({ where: { id } });
+    await this.audit.record({
+      tenantId, userId: user.sub, action: 'finance.transactions.delete', entity: 'finance', entityId: id, meta: { before: auditView(x) },
+    });
     return { ok: true };
   }
 }
@@ -217,8 +221,8 @@ export class FinanceController {
   @Can('finance.write') @NoAutoAudit() @Patch('transactions/:id') update(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() dto: UpdateTxDto) {
     return this.svc.update(u, id, dto);
   }
-  @Can('finance.write') @Delete('transactions/:id') remove(@CurrentUser() u: AuthUser, @Param('id') id: string) {
-    return this.svc.remove(u.tenantId, id);
+  @Can('finance.write') @NoAutoAudit() @Delete('transactions/:id') remove(@CurrentUser() u: AuthUser, @Param('id') id: string) {
+    return this.svc.remove(u, id);
   }
 }
 

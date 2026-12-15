@@ -162,7 +162,7 @@ test('na cobrança da família: só o valor, e nada depois de paga; isenta não 
   await http.delete(`/api/invoices/${id}`).set(h).expect(400);
 });
 
-test('financeiro da academia: edita lançamento manual e expõe as mensalidades de cada linha', async () => {
+test('financeiro da academia: edita e exclui lançamento manual e expõe as mensalidades de cada linha', async () => {
   const id = (await http.post('/api/finance/transactions').set(h)
     .send({ type: 'EXPENSE', description: 'Aluguel', note: 'Sala 1', amount: 500, date: '2032-05-10', category: 'Aluguel', status: 'PENDING' }).expect(201)).body.id as string;
   const editTx = (body: object) => http.patch(`/api/finance/transactions/${id}`).set(h).send(body);
@@ -186,4 +186,9 @@ test('financeiro da academia: edita lançamento manual e expõe as mensalidades 
   await http.post(`/api/invoices/${ids[0]}/pay`).set(h).send({ method: 'PIX' }).expect(201);
   const tx = await prisma.transaction.findFirstOrThrow({ where: { invoiceId: ids[0] } });
   await http.patch(`/api/finance/transactions/${tx.id}`).set(h).send({ amount: 1 }).expect(404);
+  await http.delete(`/api/finance/transactions/${tx.id}`).set(h).expect(404);
+
+  await http.delete(`/api/finance/transactions/${id}`).set(h).expect(200);
+  assert.ok(!(await rows()).some((x) => x.id === id));
+  assert.equal(await prisma.auditLog.count({ where: { tenantId, entityId: id, action: 'finance.transactions.delete' } }), 1);
 });
