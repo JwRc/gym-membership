@@ -4,7 +4,7 @@ import { AuditService } from '../../common/audit/audit.module';
 import { AuthUser } from '../../common/auth/auth.types';
 import { PrismaService } from '../../common/prisma.service';
 import { MONTHS, PAYMENT_LABEL, addDays, brDate, dateOnly, diffDays, iso, money, num, today, ymd } from '../../common/util';
-import { INVOICE_LABEL, invoiceState } from '../../domain/invoices';
+import { INVOICE_LABEL, canEditInvoice, invoiceState } from '../../domain/invoices';
 import { DiscountRule, MemberAmount, effectiveRule, familyAmounts } from '../../domain/family-discount';
 import { AcademyQueries } from '../shared/academy.queries';
 import { LaunchInvoicesDto, PayInvoiceDto, UpdateInvoiceDto } from './invoices.dto';
@@ -80,7 +80,7 @@ export class InvoicesService {
         /** mensalidade dentro da cobrança consolidada: paga-se pela família */
         charge: i.familyCharge ? { id: i.familyCharge.id, familyId: i.familyCharge.familyId, familyName: i.familyCharge.family.name } : null,
         canPay: ['overdue', 'grace', 'today', 'upcoming'].includes(state) && !i.familyCharge,
-        canEdit: i.status !== 'EXEMPT' && !(i.status === 'PAID' && i.familyCharge),
+        canEdit: canEditInvoice(i),
         canDelete: OPEN_STATUS.includes(i.status) && !i.familyCharge,
       };
     });

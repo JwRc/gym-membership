@@ -161,3 +161,29 @@ test('na cobrança da família: só o valor, e nada depois de paga; isenta não 
   await edit(id, { amount: 1 }).expect(400);
   await http.delete(`/api/invoices/${id}`).set(h).expect(400);
 });
+
+test('financeiro da academia: edita lançamento manual e expõe as mensalidades de cada linha', async () => {
+  const id = (await http.post('/api/finance/transactions').set(h)
+    .send({ type: 'EXPENSE', description: 'Aluguel', note: 'Sala 1', amount: 500, date: '2032-05-10', category: 'Aluguel', status: 'PENDING' }).expect(201)).body.id as string;
+  const editTx = (body: object) => http.patch(`/api/finance/transactions/${id}`).set(h).send(body);
+  const rows = async () => (await http.get('/api/finance').query({ year: 2032, month: 5 }).set(h).expect(200)).body.rows as
+    { id: string; source: string; amount: number; date: string; status: string; note: string | null; invoices?: { id: string; canEdit: boolean }[] }[];
+
+  await editTx({ amount: 550.5, date: '2032-05-12', status: 'PAID', note: '' }).expect(200);
+  const r = (await rows()).find((x) => x.id === id)!;
+  assert.deepEqual([r.amount, r.date, r.status, r.note], [550.5, '2032-05-12', 'paid', null]);
+  for (const bad of [{ amount: 0 }, { date: '2032-02-31' }, { description: '' }, { type: 'X' }]) await editTx(bad).expect(400);
+  const log = await prisma.auditLog.findFirstOrThrow({ where: { tenantId, entityId: id, action: 'finance.transactions.update' } });
+  assert.equal((log.meta as { before: { amount: number } }).before.amount, 500);
+
+  const [a, b] = [await student(), await student()];
+  const ids = [await launch(a, { dueDate: '2032-05-20' }), await launch(b, { dueDate: '2032-05-20' })];
+  const g = (await rows()).find((x) => x.source === 'INVOICE_GROUP')!;
+  assert.deepEqual(g.invoices!.map((i) => i.id).sort(), [...ids].sort());
+  assert.ok(g.invoices!.every((i) => i.canEdit));
+
+  // lançamento de mensalidade não se edita por aqui, só pela mensalidade
+  await http.post(`/api/invoices/${ids[0]}/pay`).set(h).send({ method: 'PIX' }).expect(201);
+  const tx = await prisma.transaction.findFirstOrThrow({ where: { invoiceId: ids[0] } });
+  await http.patch(`/api/finance/transactions/${tx.id}`).set(h).send({ amount: 1 }).expect(404);
+});

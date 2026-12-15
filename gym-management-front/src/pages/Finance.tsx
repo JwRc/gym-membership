@@ -1,32 +1,64 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { get } from '../api/client';
-import type { FinanceRowT, FinanceSummary } from '../api/types';
-import { ErrorBox, ICONS, Icon, Loading, Progress, Seg } from '../components/ui';
+import { errMsg, get } from '../api/client';
+import type { FinanceInvoiceItem, FinanceRowT, FinanceSummary, InvoiceRow, StudentInvoices } from '../api/types';
+import { ErrorBox, ICONS, Icon, Loading, Modal, Progress, Seg } from '../components/ui';
+import { useApp } from '../auth/AppContext';
 import { TransactionModal } from '../modals/basic';
+import { EditInvoiceModal } from '../modals/EditInvoiceModal';
 import { MONTHS, MONTHS_SHORT, br, brl, signedBrl } from '../lib/format';
 
 interface Resp {
   year: number; month: number; summary: FinanceSummary; rows: FinanceRowT[]; categories: string[];
   upcoming: FinanceRowT[]; expensesByCategory: { category: string; amount: number; pct: number }[];
 }
-const COLS = '90px minmax(240px,2.4fr) minmax(140px,1.2fr) 130px 110px';
+const COLS = '46px minmax(140px,2.4fr) minmax(100px,1.2fr) 124px 84px 62px';
 const ST = { paid: ['Pago', 'pill-ok'], pending: ['Pendente', 'pill-warn'], overdue: ['Atrasado', 'pill-bad'] } as const;
 
 export function FinancePage() {
   const nav = useNavigate();
+  const { can, toast } = useApp();
   const now = new Date();
   const [ym, setYm] = useState({ y: now.getFullYear(), m: now.getMonth() + 1 });
   const [type, setType] = useState<'all' | 'INCOME' | 'EXPENSE'>('all');
   const [category, setCategory] = useState('Todas');
   const [modal, setModal] = useState(false);
+  const [editTx, setEditTx] = useState<FinanceRowT | null>(null);
+  const [groupId, setGroupId] = useState<string | null>(null);
+  const [editInv, setEditInv] = useState<{ row: InvoiceRow; name: string } | null>(null);
+  const [opening, setOpening] = useState(false);
   const q = useQuery({
     queryKey: ['finance', ym.y, ym.m, type, category],
     queryFn: () => get<Resp>('/finance', { year: ym.y, month: ym.m, type, category }),
     placeholderData: keepPreviousData,
   });
   const shift = (k: number) => setYm(({ y, m }) => ({ y: y + Math.floor((m - 1 + k) / 12), m: ((((m - 1 + k) % 12) + 12) % 12) + 1 }));
+  const group = q.data?.rows.find((r) => r.id === groupId);
+  // o grupo some quando a última mensalidade dele muda de data ou de situação
+  useEffect(() => {
+    if (groupId && q.data && !group) setGroupId(null);
+  }, [groupId, group, q.data]);
+
+  const openInvoice = async (x: FinanceInvoiceItem) => {
+    setOpening(true);
+    try {
+      const row = (await get<StudentInvoices>(`/students/${x.studentId}/invoices`)).rows.find((r) => r.id === x.id);
+      if (row) setEditInv({ row, name: x.name });
+      else toast('Mensalidade não encontrada. Atualize a página.');
+    } catch (e) {
+      toast(errMsg(e));
+    } finally {
+      setOpening(false);
+    }
+  };
+  // venda da loja não se edita: o valor vem dos itens vendidos
+  const canEdit = (r: FinanceRowT) => (r.source === 'MANUAL' ? can('finance.write') : !!r.invoices?.length && can('invoices.write'));
+  const edit = (r: FinanceRowT) => {
+    if (r.source === 'MANUAL') setEditTx(r);
+    else if (r.source === 'INVOICE_GROUP') setGroupId(r.id);
+    else if (r.invoices?.[0]) void openInvoice(r.invoices[0]);
+  };
   if (q.isLoading) return <Loading />;
   if (q.error) return <ErrorBox error={q.error} />;
   const d = q.data!;
@@ -53,14 +85,14 @@ export function FinancePage() {
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 320px', gap: 16, alignItems: 'start' }}>
-        <div className="card" style={{ overflow: 'hidden' }}>
+        <div className="card" style={{ overflowX: 'auto', overflowY: 'hidden' }}>
           <div className="row gap10" style={{ padding: '12px 18px', borderBottom: '1px solid var(--line)' }}>
             <Seg value={type} onChange={setType} options={[{ v: 'all', label: 'Todos' }, { v: 'INCOME', label: 'Entradas' }, { v: 'EXPENSE', label: 'Saídas' }]} />
             <select className="input" style={{ width: 'auto', height: 32 }} value={category} onChange={(e) => setCategory(e.target.value)}>{d.categories.map((c) => <option key={c}>{c}</option>)}</select>
             <div style={{ flex: 1 }} />
             <span style={{ fontSize: 12, color: 'var(--mute2)' }}>{d.rows.length} lançamentos</span>
           </div>
-          <div className="thead" style={{ gridTemplateColumns: COLS }}><div>Data</div><div>Descrição</div><div>Categoria</div><div className="right">Valor</div><div>Status</div></div>
+          <div className="thead" style={{ gridTemplateColumns: COLS }}><div>Data</div><div>Descrição</div><div>Categoria</div><div className="right">Valor</div><div>Status</div><div /></div>
           {d.rows.map((r) => (
             <div key={r.id} className={'trow' + (r.studentId ? ' click' : '')} style={{ gridTemplateColumns: COLS }} onClick={() => r.studentId && nav(`/alunos/${r.studentId}/financeiro`)}>
               <div className="num" style={{ fontSize: 12.5, color: 'var(--mute)' }}>{br(r.date).slice(0, 5)}</div>
@@ -71,6 +103,9 @@ export function FinancePage() {
               <div style={{ fontSize: 12.5, color: 'var(--mute)' }}>{r.category}</div>
               <div className="right num" style={{ fontSize: 13.5, fontWeight: 500, color: r.type === 'INCOME' ? 'var(--ok)' : undefined }}>{r.type === 'INCOME' ? '+ ' : '− '}{brl(r.amount)}</div>
               <div><span className={'pill ' + ST[r.status][1]}>{ST[r.status][0]}</span></div>
+              <div className="right">
+                {canEdit(r) && <button className="btn btn-sm" disabled={opening} onClick={(e) => { e.stopPropagation(); edit(r); }} aria-label={`Editar ${r.description}`}>Editar</button>}
+              </div>
             </div>
           ))}
           {!d.rows.length && <div className="empty">Nenhum lançamento neste mês.</div>}
@@ -107,6 +142,23 @@ export function FinancePage() {
         </div>
       </div>
       {modal && <TransactionModal onClose={() => setModal(false)} />}
+      {editTx && <TransactionModal tx={editTx} onClose={() => setEditTx(null)} />}
+      {group && !editInv && (
+        <Modal title={group.description} sub="Escolha a mensalidade que quer editar" onClose={() => setGroupId(null)} footer={<button className="btn" onClick={() => setGroupId(null)}>Fechar</button>}>
+          <div className="col">
+            {group.invoices?.map((x) => (
+              <div key={x.id} className="row gap12" style={{ padding: '8px 0', borderBottom: '1px solid var(--line2)', fontSize: 13.5 }}>
+                <div className="grow ellipsis">{x.name}</div>
+                <div className="num">{brl(x.amount)}</div>
+                {x.canEdit
+                  ? <button className="btn btn-sm" disabled={opening} onClick={() => openInvoice(x)} aria-label={`Editar mensalidade de ${x.name}`}>Editar</button>
+                  : <span className="pill pill-mute" title="Paga pela cobrança da família: não pode ser editada">Pela família</span>}
+              </div>
+            ))}
+          </div>
+        </Modal>
+      )}
+      {editInv && <EditInvoiceModal invoice={editInv.row} studentName={editInv.name} onClose={() => setEditInv(null)} />}
     </div>
   );
 }

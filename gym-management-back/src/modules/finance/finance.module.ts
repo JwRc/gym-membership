@@ -1,12 +1,13 @@
 import { Body, Controller, Delete, Get, Injectable, Module, NotFoundException, Param, Patch, Post, Query } from '@nestjs/common';
-import { IsEnum, IsIn, IsNumber, IsOptional, IsString, Min, MinLength } from 'class-validator';
-import { TxStatus, TxType } from '@prisma/client';
-import { Can, CurrentUser } from '../../common/auth/decorators';
+import { IsEnum, IsIn, IsISO8601, IsNumber, IsOptional, IsString, Matches, Min, MinLength } from 'class-validator';
+import { Transaction, TxStatus, TxType } from '@prisma/client';
+import { AuditService } from '../../common/audit/audit.module';
+import { Can, CurrentUser, NoAutoAudit } from '../../common/auth/decorators';
 import { AuthUser } from '../../common/auth/auth.types';
 import { PrismaService } from '../../common/prisma.service';
 import { brDate, dateOnly, diffDays, iso, money, monthRange, num, today } from '../../common/util';
 import { FINANCE_CATEGORIES } from '../../domain/catalog';
-import { invoiceState } from '../../domain/invoices';
+import { canEditInvoice, invoiceState } from '../../domain/invoices';
 import { AcademyQueries } from '../shared/academy.queries';
 
 class CreateTxDto {
@@ -18,7 +19,15 @@ class CreateTxDto {
   @IsString() category: string;
   @IsEnum(TxStatus) status: TxStatus;
 }
+const BAD_DATE = { message: 'Informe uma data válida.' };
+/** Edição de lançamento manual: só o que for enviado muda. */
 class UpdateTxDto {
+  @IsOptional() @IsEnum(TxType) type?: TxType;
+  @IsOptional() @IsString() @MinLength(2, { message: 'Informe uma descrição.' }) description?: string;
+  @IsOptional() @IsString() note?: string;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Informe um valor válido.' }) @Min(0.01, { message: 'Informe um valor válido.' }) amount?: number;
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/, BAD_DATE) @IsISO8601({ strict: true }, BAD_DATE) date?: string;
+  @IsOptional() @IsString() @MinLength(1) category?: string;
   @IsOptional() @IsEnum(TxStatus) status?: TxStatus;
 }
 class FinanceQuery {
@@ -40,13 +49,26 @@ export interface FinanceRow {
   status: RowStatus;
   source: 'MANUAL' | 'INVOICE' | 'SALE' | 'INVOICE_GROUP';
   studentId?: string;
+  /** mensalidades por trás da linha (uma, ou todas as do grupo), para editar */
+  invoices?: FinanceInvoiceItem[];
 }
+export interface FinanceInvoiceItem {
+  id: string;
+  studentId: string;
+  name: string;
+  amount: number;
+  canEdit: boolean;
+}
+
+/** Campos que importam na auditoria (sem texto livre, que pode ter dados pessoais). */
+const auditView = (x: Transaction) => ({ type: x.type, category: x.category, amount: num(x.amount), date: iso(x.date), status: x.status });
 
 @Injectable()
 export class FinanceService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly q: AcademyQueries,
+    private readonly audit: AuditService,
   ) {}
 
   /** Linhas do mês: lançamentos + mensalidades (agrupadas por vencimento; atrasadas uma a uma). */
@@ -73,29 +95,30 @@ export class FinanceService {
       source: x.source,
     }));
 
-    const groups = new Map<string, { date: string; status: RowStatus; n: number; amount: number }>();
+    const groups = new Map<string, { date: string; status: RowStatus; invoices: FinanceInvoiceItem[]; amount: number }>();
     for (const inv of invoices) {
       const st = invoiceState(inv, t, tenant.lateToleranceDays);
       const date = iso(inv.dueDate)!;
+      const item = { id: inv.id, studentId: inv.student.id, name: inv.student.name, amount: num(inv.amount), canEdit: canEditInvoice(inv) };
       if (st === 'overdue') {
         rows.push({
           id: inv.id, date, description: `Mensalidade · ${inv.student.name}`, note: `${diffDays(inv.dueDate, t)} dias em atraso`,
-          category: 'Mensalidades', type: 'INCOME', amount: num(inv.amount), status: 'overdue', source: 'INVOICE', studentId: inv.student.id,
+          category: 'Mensalidades', type: 'INCOME', amount: num(inv.amount), status: 'overdue', source: 'INVOICE', studentId: inv.student.id, invoices: [item],
         });
         continue;
       }
       const status: RowStatus = st === 'paid' ? 'paid' : 'pending';
       const key = `${date}:${status}`;
-      const g = groups.get(key) ?? { date, status, n: 0, amount: 0 };
-      g.n++;
+      const g = groups.get(key) ?? { date, status, invoices: [], amount: 0 };
+      g.invoices.push(item);
       g.amount += num(inv.amount);
       groups.set(key, g);
     }
     for (const [key, g] of groups)
       rows.push({
         id: `inv:${key}`, date: g.date, description: `Mensalidades · venc. ${brDate(dateOnly(g.date))!.slice(0, 5)}`,
-        note: `${g.n} aluno${g.n > 1 ? 's' : ''}`, category: 'Mensalidades', type: 'INCOME', amount: money(g.amount), status: g.status,
-        source: 'INVOICE_GROUP',
+        note: `${g.invoices.length} aluno${g.invoices.length > 1 ? 's' : ''}`, category: 'Mensalidades', type: 'INCOME', amount: money(g.amount), status: g.status,
+        source: 'INVOICE_GROUP', invoices: g.invoices.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
       });
     return rows.sort((a, b) => b.date.localeCompare(a.date) || (a.type === 'INCOME' ? -1 : 1));
   }
@@ -149,10 +172,26 @@ export class FinanceService {
     return { id: x.id };
   }
 
-  async update(tenantId: string, id: string, dto: UpdateTxDto) {
+  async update(user: AuthUser, id: string, dto: UpdateTxDto) {
+    const { tenantId } = user;
     const x = await this.prisma.transaction.findFirst({ where: { id, tenantId, source: 'MANUAL' } });
     if (!x) throw new NotFoundException('Lançamento não encontrado.');
-    await this.prisma.transaction.update({ where: { id }, data: dto });
+    const updated = await this.prisma.transaction.update({
+      where: { id },
+      data: {
+        type: dto.type ?? undefined,
+        description: dto.description?.trim(),
+        note: dto.note == null ? undefined : dto.note.trim() || null,
+        amount: dto.amount ?? undefined,
+        date: dto.date ? dateOnly(dto.date) : undefined,
+        category: dto.category ?? undefined,
+        status: dto.status ?? undefined,
+      },
+    });
+    await this.audit.record({
+      tenantId, userId: user.sub, action: 'finance.transactions.update', entity: 'finance', entityId: id,
+      meta: { before: auditView(x), after: auditView(updated) },
+    });
     return { id };
   }
 
@@ -175,8 +214,8 @@ export class FinanceController {
   @Can('finance.write') @Post('transactions') create(@CurrentUser() u: AuthUser, @Body() dto: CreateTxDto) {
     return this.svc.create(u.tenantId, dto);
   }
-  @Can('finance.write') @Patch('transactions/:id') update(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() dto: UpdateTxDto) {
-    return this.svc.update(u.tenantId, id, dto);
+  @Can('finance.write') @NoAutoAudit() @Patch('transactions/:id') update(@CurrentUser() u: AuthUser, @Param('id') id: string, @Body() dto: UpdateTxDto) {
+    return this.svc.update(u, id, dto);
   }
   @Can('finance.write') @Delete('transactions/:id') remove(@CurrentUser() u: AuthUser, @Param('id') id: string) {
     return this.svc.remove(u.tenantId, id);

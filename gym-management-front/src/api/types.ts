@@ -83,8 +83,11 @@ export interface ClassGroup {
 
 export interface FinanceRowT {
   id: string; date: string; description: string; note: string | null; category: string; type: 'INCOME' | 'EXPENSE'; amount: number;
-  status: 'paid' | 'pending' | 'overdue'; source: string; studentId?: string;
+  status: 'paid' | 'pending' | 'overdue'; source: 'MANUAL' | 'INVOICE' | 'SALE' | 'INVOICE_GROUP'; studentId?: string;
+  /** mensalidades por trás da linha (uma, ou todas as do grupo) */
+  invoices?: FinanceInvoiceItem[];
 }
+export interface FinanceInvoiceItem { id: string; studentId: string; name: string; amount: number; canEdit: boolean }
 export interface FinanceSummary {
   income: number; expense: number; incomeOpen: number; incomeOverdue: number; expenseOpen: number; balance: number; forecast: number; incomeAll: number; expenseAll: number;
 }
