@@ -93,6 +93,8 @@ describe('usuário da academia A usando ids da academia B', () => {
     ['get', `/api/students/${B.studentId}/invoices`],
     ['post', `/api/students/${B.studentId}/invoices`, { year: 2027, month: 1, repeat: 1, amount: 1, dueDate: '2027-01-05', paid: false }],
     ['post', `/api/invoices/${B.invoiceId}/pay`, { method: 'PIX' }],
+    ['patch', `/api/invoices/${B.invoiceId}`, { amount: 1 }],
+    ['delete', `/api/invoices/${B.invoiceId}`],
     ['get', `/api/students/${B.studentId}/export`],
     ['post', `/api/students/${B.studentId}/anonymize`],
     ['patch', `/api/finance/transactions/${B.txId}`, { description: 'Invadido' }],

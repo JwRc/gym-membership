@@ -104,7 +104,7 @@ O catálogo padrão (`src/domain/catalog.ts`) é sincronizado no boot. Ao adicio
 | `GET /dashboard` | painel |
 | `GET/POST /students` · `GET/PATCH /students/:id` · `GET /students/:id/export` · `POST /students/:id/anonymize` | alunos (filtros `q`, `disciplineId`, `status`, `finance`) |
 | `GET /students/import/template` · `POST /students/import/analyze` · `POST /students/import` | importação de alunos (multipart `file`, .xlsx/.csv) |
-| `GET/POST /students/:id/invoices` · `POST /invoices/:id/pay` | mensalidades |
+| `GET/POST /students/:id/invoices` · `POST /invoices/:id/pay` · `PATCH/DELETE /invoices/:id` | mensalidades (editar/estornar; excluir só em aberto) |
 | `GET /graduation` · `GET /graduation/preview` · `POST /graduation/promote` | graduação |
 | `GET/POST /classes` · `PATCH/DELETE /classes/:id` · `POST /classes/:id/slots` · `PATCH/DELETE /classes/slots/:slotId` · `GET /classes/conflicts` · `POST/DELETE /classes/:id/students` | turmas |
 | `GET /finance?year&month&type&category` · `POST/PATCH/DELETE /finance/transactions` | financeiro |

@@ -44,7 +44,8 @@ export interface StudentRow {
 export type InvoiceState = 'paid' | 'overdue' | 'grace' | 'today' | 'upcoming' | 'exempt';
 export interface InvoiceRow {
   id: string; ref: string; year: number; month: number; dueDate: string; amount: number; paidAt: string | null; method: string | null;
-  state: InvoiceState; label: string; manual: boolean; canPay: boolean;
+  methodCode: PaymentMethod | null;
+  state: InvoiceState; label: string; manual: boolean; canPay: boolean; canEdit: boolean; canDelete: boolean;
   /** valor cheio e desconto família (gross = amount + discount) */
   gross: number; discount: number; discountNote: string | null;
   /** faz parte da cobrança consolidada da família: paga-se pela família */
