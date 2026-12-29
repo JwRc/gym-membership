@@ -46,7 +46,7 @@ export async function buildTemplate(opts: { academy: string; plans: string[]; du
     const col = ws.getColumn(i + 1);
     if (c.key === 'birthDate' || c.key === 'startDate') col.numFmt = 'dd/mm/yyyy';
     if (c.key === 'monthlyFee') col.numFmt = '#,##0.00';
-    if (c.key === 'phone' || c.key === 'guardianPhone' || c.key === 'email' || c.key === 'name') col.numFmt = '@';
+    if (c.key === 'phone' || c.key === 'guardianPhone' || c.key === 'cpf' || c.key === 'guardianCpf' || c.key === 'email' || c.key === 'name') col.numFmt = '@';
     const range = listCols[c.key];
     if (range)
       for (let r = 2; r <= LAST_ROW; r++)

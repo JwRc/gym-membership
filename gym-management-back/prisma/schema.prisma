@@ -283,6 +283,8 @@ model Student {
   /// opcional só para membros de família (o contato fica com o titular)
   email            String?
   phone            String?
+  /// só números; opcional
+  cpf              String?
   status           StudentStatus @default(ACTIVE)
   monthlyFee       Decimal       @db.Decimal(10, 2)
   dueDay           Int
@@ -291,6 +293,8 @@ model Student {
   guardianName     String?
   guardianRelation String?
   guardianPhone    String?
+  /// só números; pode repetir (irmãos com o mesmo responsável)
+  guardianCpf      String?
   planId           String?
   plan             Plan?         @relation(fields: [planId], references: [id], onDelete: SetNull)
   familyId         String?
@@ -312,6 +316,7 @@ model Student {
   guardianOf     Guardian?
 
   @@unique([tenantId, email])
+  @@unique([tenantId, cpf])
   @@index([tenantId, status])
   @@index([familyId])
 }

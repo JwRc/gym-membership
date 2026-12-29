@@ -11,7 +11,7 @@ import { StudentModal } from '../modals/StudentModal';
 import { useMutate } from '../modals/useMutate';
 import { AnonymizeModal } from '../modals/AnonymizeModal';
 import { useApp } from '../auth/AppContext';
-import { br, brl, fileSlug, saveBlob } from '../lib/format';
+import { br, brl, fileSlug, saveBlob, cpfMask } from '../lib/format';
 import { soft } from '../lib/theme';
 
 export function personalData(s: StudentDetail) {
@@ -22,6 +22,7 @@ export function personalData(s: StudentDetail) {
     ['Aluno desde', `${br(s.startDate)} · ${s.since}`],
     ['Vencimento', s.family?.dueDay ? `Pela família, dia ${String(s.family.dueDay).padStart(2, '0')}` : `Todo dia ${String(s.dueDay).padStart(2, '0')}`],
     ['Consentimento (LGPD)', s.consentAt ? `Autorizado em ${br(s.consentAt.slice(0, 10))}` : 'Não registrado'],
+    ['CPF', s.cpf ? cpfMask(s.cpf) : '—'],
   ];
 }
 export const planLine = (s: StudentDetail) => `${s.plan?.name ?? 'Sem plano'} · ${brl(s.monthlyFee)}/mês · vence dia ${String(s.dueDay).padStart(2, '0')}`;
@@ -88,7 +89,7 @@ export function StudentProfilePage() {
         {s.guardian && (
           <div className="row gap10" style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--line)', fontSize: 13 }}>
             <span style={{ color: 'var(--mute2)', fontSize: 12, width: 130 }}>Responsável</span>
-            <span>{s.guardian.name} <span style={{ color: 'var(--mute)' }}>· {s.guardian.relation} · </span><span className="mono" style={{ fontSize: 12.5 }}>{s.guardian.phone}</span></span>
+            <span>{s.guardian.name} <span style={{ color: 'var(--mute)' }}>· {s.guardian.relation} · </span><span className="mono" style={{ fontSize: 12.5 }}>{s.guardian.phone}</span>{s.guardian.cpf && <span style={{ color: 'var(--mute)' }}> · CPF <span className="mono" style={{ fontSize: 12.5 }}>{cpfMask(s.guardian.cpf)}</span></span>}</span>
           </div>
         )}
         <div className="row gap10" style={{ marginTop: 14, paddingTop: 14, borderTop: '1px solid var(--line)', fontSize: 13, alignItems: 'flex-start' }}>

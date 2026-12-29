@@ -6,7 +6,7 @@ const CTX: ImportContext = {
   today: '2026-11-11',
   dueDays: [5, 10, 20],
   plans: [{ id: 'p1', name: 'Mensal Jiu-Jitsu', price: 180 }],
-  existing: [{ name: 'Carlos Pereira', email: 'carlos@x.com', birthDate: '2000-01-02' }],
+  existing: [{ name: 'Carlos Pereira', email: 'carlos@x.com', cpf: '52998224725', birthDate: '2000-01-02' }],
 };
 const HEADER = ['Nome *', 'E-mail *', 'Data de nascimento *', 'Mensalidade (R$) *', 'Dia de vencimento *', 'Plano', 'Telefone', 'Status', 'Consentimento LGPD'];
 const sheet = (...rows: Cell[][]) => ({ rows: [HEADER, ...rows] });
@@ -110,4 +110,20 @@ test('linhas em branco são ignoradas; planilha sem alunos é erro', () => {
   assert.equal(analyzeSheet(sheet([], ['', null], ok), CTX).valid, 1);
   assert.ok(analyzeSheet(sheet(), CTX).errors.some((e) => /Nenhum aluno/.test(e.message)));
   assert.ok(analyzeSheet({ rows: [] }, CTX).errors.some((e) => /vazia/.test(e.message)));
+});
+
+test('CPF do aluno e do responsável: validação, zeros à esquerda e duplicados', () => {
+  const head = [...HEADER, 'CPF', 'Responsável', 'CPF do responsável'];
+  const row = (n: number, ...extra: Cell[]): Cell[] => [`Aluno ${n}`, `a${n}@x.com`, ...ok.slice(2), ...extra];
+  const run = (...rows: Cell[][]) => analyzeSheet({ rows: [head, ...rows] }, CTX);
+
+  // irmãos podem ter o mesmo responsável; CPF em branco não conta como repetido
+  const good = run(row(1, '111.444.777-35', 'Paulo', '529.982.247-25'), row(2, 1234567890, 'Paulo', '52998224725'), row(3, '', '', ''), row(4, '', '', ''));
+  assert.deepEqual(good.errors, []);
+  assert.deepEqual(good.students.map((s) => s.cpf), ['11144477735', '01234567890', null, null]);
+  assert.deepEqual(good.students.map((s) => s.guardianCpf), ['52998224725', '52998224725', null, null]);
+
+  const bad = run(row(1, '111.444.777-36', '', ''), row(2, '529.982.247-25', '', ''), row(3, '11144477735', '', ''), row(4, '11144477735', '', ''), row(5, '', '', '11144477735'), row(6, '', 'Paulo', '123'));
+  assert.deepEqual(bad.errors.map((e) => [e.row, e.column]), [[2, 'CPF'], [3, 'CPF'], [5, 'CPF'], [6, 'Responsável'], [7, 'CPF do responsável']]);
+  assert.match(bad.errors[1].message, /Carlos Pereira/);
 });

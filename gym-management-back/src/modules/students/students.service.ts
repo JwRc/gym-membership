@@ -5,6 +5,7 @@ import { AuditService } from '../../common/audit/audit.module';
 import { AuthUser } from '../../common/auth/auth.types';
 import { CacheService } from '../../common/cache/cache.module';
 import { brDate, dateOnly, diffDays, initials, iso, num, today } from '../../common/util';
+import { parseCpf } from '../../domain/cpf';
 import { attendsSlot, normalizeSlotSelection, slotSummary } from '../../domain/schedule';
 import { checkSlot } from '../classes/slot.dto';
 import { AcademyQueries, duration } from '../shared/academy.queries';
@@ -17,6 +18,13 @@ type Tx = Prisma.TransactionClient;
 export const privateClassName = (studentName: string) => `Particular · ${studentName.trim()}`;
 
 const norm = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+
+/** Erro de e-mail/CPF repetido em mensagem para a tela; outros erros passam como vieram. */
+function duplicateError(e: unknown): unknown {
+  if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== 'P2002') return e;
+  const target = String((e.meta?.target as string[] | string | undefined) ?? '');
+  return new ConflictException(`Já existe um aluno com esse ${target.includes('cpf') ? 'CPF' : 'e-mail'}.`);
+}
 
 @Injectable()
 export class StudentsService {
@@ -84,6 +92,7 @@ export class StudentsService {
       finance: row.finance,
       email: s.email,
       phone: s.phone,
+      cpf: s.cpf,
       birthDate: iso(s.birthDate),
       age: Math.floor(diffDays(s.birthDate, t) / 365.25),
       startDate: iso(s.startDate),
@@ -104,7 +113,7 @@ export class StudentsService {
         : null,
       medicalNotes: s.medicalNotes,
       consentAt: s.consentAt?.toISOString() ?? null,
-      guardian: s.guardianName ? { name: s.guardianName, relation: s.guardianRelation, phone: s.guardianPhone } : null,
+      guardian: s.guardianName ? { name: s.guardianName, relation: s.guardianRelation, phone: s.guardianPhone, cpf: s.guardianCpf } : null,
       ranks: s.ranks
         .filter((r) => disc.has(r.disciplineId))
         .map((r) => {
@@ -170,14 +179,17 @@ export class StudentsService {
       const fam = await this.prisma.family.count({ where: { id: dto.familyId, tenantId } });
       if (!fam) throw new BadRequestException('Família inválida.');
     } else if (!email) throw new BadRequestException('Informe o e-mail do aluno.');
+    const guardianCpf = parseCpf(dto.guardianCpf) || null;
+    if (guardianCpf && !dto.guardianName?.trim()) throw new BadRequestException('Informe o nome do responsável.');
     try {
       const { s, warnings } = await this.prisma.$transaction(async (tx) => {
         const s = await tx.student.create({
           data: {
             tenantId, name: dto.name.trim(), gender: dto.gender, birthDate: dateOnly(dto.birthDate), email, phone: dto.phone,
+            cpf: parseCpf(dto.cpf) || null,
             monthlyFee: dto.monthlyFee, dueDay: dto.dueDay, startDate: start, planId: dto.planId || null,
             medicalNotes: dto.medicalNotes || null, guardianName: dto.guardianName || null,
-            guardianRelation: dto.guardianRelation || null, guardianPhone: dto.guardianPhone || null,
+            guardianRelation: dto.guardianRelation || null, guardianPhone: dto.guardianPhone || null, guardianCpf,
             familyId: dto.familyId || null, consentAt: new Date(),
           },
         });
@@ -193,8 +205,7 @@ export class StudentsService {
       await this.invoices.firstInvoice(tenantId, s.id);
       return { id: s.id, warnings };
     } catch (e) {
-      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw new ConflictException('Já existe um aluno com esse e-mail.');
-      throw e;
+      throw duplicateError(e);
     }
   }
 
@@ -204,13 +215,17 @@ export class StudentsService {
     const current = await this.prisma.student.findUniqueOrThrow({
       where: { id },
       select: {
-        name: true, consentAt: true, planId: true, familyId: true,
+        name: true, consentAt: true, planId: true, familyId: true, guardianName: true, guardianCpf: true,
         enrollments: { select: { classGroupId: true, classGroup: { select: { privateStudentId: true } } } },
       },
     });
     const nextEmail = dto.email === undefined ? undefined : dto.email?.trim().toLowerCase() || null;
     if (nextEmail === null && !current.familyId) throw new BadRequestException('Informe o e-mail do aluno.');
-    const { classGroupIds: _ids, classes: _classes, privateTrainings, addRanks, birthDate, email: _email, planId, consent, ...rest } = dto;
+    const { classGroupIds: _ids, classes: _classes, privateTrainings, addRanks, birthDate, email: _email, planId, consent, cpf, guardianCpf, ...rest } = dto;
+    // o CPF do responsável não fica sem o nome dele
+    const nextGuardianName = rest.guardianName === undefined ? current.guardianName : rest.guardianName;
+    const nextGuardianCpf = guardianCpf === undefined ? current.guardianCpf : parseCpf(guardianCpf);
+    if (nextGuardianCpf && !nextGuardianName?.trim()) throw new BadRequestException('Informe o nome do responsável.');
     const classes = this.classInputs(dto);
     // turmas particulares do aluno não entram na troca de turmas comuns: quem cuida delas é o syncPrivateTrainings
     const privateIds = current.enrollments.filter((e) => e.classGroup.privateStudentId === id).map((e) => e.classGroupId);
@@ -227,6 +242,8 @@ export class StudentsService {
           ...rest,
           ...(birthDate ? { birthDate: dateOnly(birthDate) } : {}),
           ...(nextEmail !== undefined ? { email: nextEmail } : {}),
+          ...(cpf !== undefined ? { cpf: parseCpf(cpf) || null } : {}),
+          ...(guardianCpf !== undefined ? { guardianCpf: nextGuardianCpf || null } : {}),
           ...(planId !== undefined ? { planId: planId || null } : {}),
           // mantém a data original do consentimento; desmarcar registra a revogação
           ...(consent === true && !current.consentAt ? { consentAt: new Date() } : {}),
@@ -255,8 +272,7 @@ export class StudentsService {
       await this.syncPrivateTrainings(tx, tenantId, { id, name }, privateTrainings, name !== current.name);
       return { id, warnings };
     }).catch((e) => {
-      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw new ConflictException('Já existe um aluno com esse e-mail.');
-      throw e;
+      throw duplicateError(e);
     });
   }
 
@@ -371,10 +387,10 @@ export class StudentsService {
       exportadoEm: new Date().toISOString(),
       controlador: { academia: s.tenant.name, cnpj: s.tenant.cnpj },
       aluno: {
-        nome: s.name, sexo: s.gender, dataNascimento: iso(s.birthDate), email: s.email, telefone: s.phone,
+        nome: s.name, sexo: s.gender, dataNascimento: iso(s.birthDate), email: s.email, telefone: s.phone, cpf: s.cpf,
         situacao: s.status, dataInicio: iso(s.startDate), plano: s.plan?.name ?? null, mensalidade: num(s.monthlyFee), diaVencimento: s.dueDay,
         observacoesMedicas: s.medicalNotes,
-        responsavel: s.guardianName ? { nome: s.guardianName, parentesco: s.guardianRelation, telefone: s.guardianPhone } : null,
+        responsavel: s.guardianName ? { nome: s.guardianName, parentesco: s.guardianRelation, telefone: s.guardianPhone, cpf: s.guardianCpf } : null,
         familia: s.family
           ? { nome: s.family.name, titular: { nome: s.family.guardian.name, email: s.family.guardian.email, telefone: s.family.guardian.phone, parentesco: s.family.guardian.relation } }
           : null,
@@ -403,8 +419,8 @@ export class StudentsService {
       await tx.student.update({
         where: { id },
         data: {
-          name: removed, email: `removido-${id}@anon.invalid`, phone: null, gender: null, birthDate: dateOnly('1900-01-01'),
-          medicalNotes: null, guardianName: null, guardianRelation: null, guardianPhone: null,
+          name: removed, email: `removido-${id}@anon.invalid`, phone: null, cpf: null, gender: null, birthDate: dateOnly('1900-01-01'),
+          medicalNotes: null, guardianName: null, guardianRelation: null, guardianPhone: null, guardianCpf: null,
           status: 'INACTIVE', consentAt: null, anonymizedAt: new Date(), planId: null, familyId: null,
         },
       });

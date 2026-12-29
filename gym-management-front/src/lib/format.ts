@@ -23,6 +23,10 @@ export const longDate = (d = new Date()) => {
 export const greeting = (d = new Date()) => (d.getHours() < 12 ? 'Bom dia' : d.getHours() < 18 ? 'Boa tarde' : 'Boa noite');
 export const firstName = (n: string) => n.split(' ')[0];
 
+/** Máscara de CPF, também durante a digitação: "52998224725" → "529.982.247-25" */
+export const cpfMask = (s: string) =>
+  s.replace(/\D/g, '').slice(0, 11).replace(/^(\d{3})(\d)/, '$1.$2').replace(/^(\d{3}\.\d{3})(\d)/, '$1.$2').replace(/^(\d{3}\.\d{3}\.\d{3})(\d)/, '$1-$2');
+
 /** Converte "1.234,56" ou "1234.56" em número. */
 export const parseMoney = (s: string) => {
   const t = s.trim().replace(/[^\d,.-]/g, '');

@@ -5,7 +5,7 @@ import { get, patch, post } from '../api/client';
 import type { ClassGroup, DisciplineT, Plan, StudentDetail, StudentStatus } from '../api/types';
 import { Alert, DateInput, Field, Modal } from '../components/ui';
 import { SlotFields, type SlotValue } from '../components/SlotFields';
-import { WEEKDAYS, WEEKDAYS_SHORT, hm, moneyInput, parseMoney } from '../lib/format';
+import { WEEKDAYS, WEEKDAYS_SHORT, cpfMask, hm, moneyInput, parseMoney } from '../lib/format';
 import { soft } from '../lib/theme';
 import { useMutate } from './useMutate';
 
@@ -38,6 +38,7 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
     birthDate: student?.birthDate ?? '',
     email: student?.email ?? '',
     phone: student?.phone ?? '',
+    cpf: cpfMask(student?.cpf ?? ''),
     status: (student?.status ?? 'ACTIVE') as StudentStatus,
     planId: student?.plan?.id ?? '',
     fee: student ? moneyInput(student.monthlyFee) : '',
@@ -46,6 +47,7 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
     guardianName: student?.guardian?.name ?? '',
     guardianRelation: student?.guardian?.relation ?? '',
     guardianPhone: student?.guardian?.phone ?? '',
+    guardianCpf: cpfMask(student?.guardian?.cpf ?? ''),
     consent: !!student?.consentAt,
   });
   const set = (p: Partial<typeof f>) => setF((x) => ({ ...x, ...p }));
@@ -136,6 +138,8 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
       email: f.email.trim() || (inFamily ? (editing ? null : undefined) : f.email), phone: f.phone || undefined,
       monthlyFee, dueDay: Number(f.dueDay), planId: editing ? f.planId || null : f.planId || undefined, medicalNotes: f.medicalNotes || undefined,
       guardianName: f.guardianName || undefined, guardianRelation: f.guardianRelation || undefined, guardianPhone: f.guardianPhone || undefined,
+      // vazio apaga o CPF gravado
+      cpf: f.cpf, guardianCpf: f.guardianCpf,
       classes: Object.entries(sel).map(([classGroupId, slotIds]) => ({ classGroupId, slotIds })),
       privateTrainings: Object.entries(priv)
         .filter(([d]) => chosen.has(d))
@@ -168,11 +172,12 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
           </Field>
         </div>
       </div>
-      <div className="grid2" style={{ gap: 12 }}>
+      <div className="grid3" style={{ gap: 12 }}>
         <Field label={inFamily ? 'E-mail (opcional)' : 'E-mail'} hint={inFamily && !f.email ? 'Membro da família: o contato fica com o titular.' : undefined}>
           <input className="input" type="email" value={f.email} onChange={(e) => set({ email: e.target.value })} />
         </Field>
         <Field label="Telefone"><input className="input" value={f.phone} onChange={(e) => set({ phone: e.target.value })} placeholder="(11) 90000-0000" /></Field>
+        <Field label="CPF (opcional)"><input className="input" inputMode="numeric" value={f.cpf} onChange={(e) => set({ cpf: cpfMask(e.target.value) })} placeholder="000.000.000-00" /></Field>
       </div>
 
       <div className="grid3" style={{ gap: 12 }}>
@@ -320,11 +325,12 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
           </select>
         </Field>
       )}
-      {(minor || f.guardianName) && (
-        <div className="grid3" style={{ gap: 12 }}>
+      {(minor || f.guardianName || f.guardianCpf) && (
+        <div className="grid2" style={{ gap: 12 }}>
           <Field label="Responsável"><input className="input" value={f.guardianName} onChange={(e) => set({ guardianName: e.target.value })} /></Field>
           <Field label="Parentesco"><input className="input" value={f.guardianRelation} onChange={(e) => set({ guardianRelation: e.target.value })} placeholder="Mãe, Pai…" /></Field>
           <Field label="Telefone do responsável"><input className="input" value={f.guardianPhone} onChange={(e) => set({ guardianPhone: e.target.value })} /></Field>
+          <Field label="CPF do responsável (opcional)"><input className="input" inputMode="numeric" value={f.guardianCpf} onChange={(e) => set({ guardianCpf: cpfMask(e.target.value) })} placeholder="000.000.000-00" /></Field>
         </div>
       )}
       <Field label="Observações médicas">

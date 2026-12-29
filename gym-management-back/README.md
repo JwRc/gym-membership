@@ -71,6 +71,7 @@ src/
 - **Sessão:** JWT (padrão 12h) com `ver` = `User.tokenVersion`; o guard confere a versão no banco, então trocar a senha derruba as outras sessões. Login limitado a 5 tentativas por minuto por conta (e-mail), independente do IP.
 - **Auditoria:** toda escrita bem-sucedida de usuário logado gera uma linha em `AuditLog` (método + rota, parâmetros da URL, usuário). Login e ações de operação também são registrados. O corpo da requisição não é gravado.
 - **LGPD:** o cadastro exige o consentimento do aluno/responsável (`Student.consentAt`). `GET /students/:id/export` entrega todos os dados do aluno em JSON. `POST /students/:id/anonymize` apaga os dados pessoais a pedido do titular: mensalidades pagas e vendas ficam sem identificação, as em aberto são excluídas e o aluno some das listas (`anonymizedAt`). Exportação e anonimização ficam na auditoria.
+- **CPF:** opcional no aluno (`Student.cpf`, único por academia) e no responsável (`Student.guardianCpf`, pode repetir entre irmãos). Os dígitos são conferidos e o banco guarda só números (`src/domain/cpf.ts`).
 - **Cache (em memória):** leituras pesadas (lista de alunos, painel) usam `CacheService.getOrSet`. Cada academia tem um contador de versão; qualquer escrita bem-sucedida (interceptor global) invalida o cache daquela academia. Como é por processo, a V1 roda com uma única instância.
 - **Cobrança (sem filas na V1):**
   - `POST /api/internal/billing/daily` — chamado pelo Cloud Scheduler às 03:00 com o header `X-Cron-Secret` (= `CRON_SECRET`; vazio desliga). Garante as mensalidades do mês (e, a partir do dia 25, as do mês seguinte) nas academias com "Gerar mensalidades automaticamente", e marca como atrasadas as vencidas além da tolerância. Idempotente (`@@unique([studentId, year, month])`).
@@ -83,7 +84,7 @@ Regras puras em `src/domain/student-import.ts` (com testes); leitura de arquivo 
 - O modelo `.xlsx` traz as colunas, listas suspensas (sexo, status, plano, vencimento, consentimento) e uma aba de instruções.
 - Aceita `.xlsx` e `.csv` (UTF-8 ou Windows-1252, separador `;` ou `,`). Datas em dd/mm/aaaa, ISO ou serial do Excel; valores como `R$ 1.234,56`.
 - `analyze` só valida e devolve os erros por linha/coluna. `POST /students/import` revalida e **só grava se não houver nenhum erro**.
-- Duplicado = mesmo e-mail **ou** mesmo nome (sem acento/caixa) + nascimento, contra o banco e dentro da planilha.
+- Duplicado = mesmo e-mail, mesmo CPF **ou** mesmo nome (sem acento/caixa) + nascimento, contra o banco e dentro da planilha.
 - Só cadastro: não cria mensalidades, modalidades nem matrículas. Limite de 2.000 linhas e 5 MB.
 
 ### Regras de graduação

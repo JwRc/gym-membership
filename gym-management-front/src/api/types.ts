@@ -58,10 +58,10 @@ export interface StudentInvoices {
 
 export interface StudentDetail {
   id: string; name: string; initials: string; gender: 'M' | 'F' | null; status: StudentStatus; finance: Finance;
-  email: string | null; phone: string | null; birthDate: string; age: number; startDate: string; since: string;
+  email: string | null; phone: string | null; cpf: string | null; birthDate: string; age: number; startDate: string; since: string;
   monthlyFee: number; dueDay: number; plan: { id: string; name: string } | null; hasAccess: boolean;
   family: { id: string; name: string; guardianName: string; isGuardian: boolean; billingMode: BillingMode; dueDay: number | null } | null;
-  medicalNotes: string | null; guardian: { name: string; relation: string | null; phone: string | null } | null;
+  medicalNotes: string | null; guardian: { name: string; relation: string | null; phone: string | null; cpf: string | null } | null;
   /** LGPD: quando o aluno/responsável autorizou o uso dos dados */
   consentAt: string | null;
   ranks: (RankView & { history: NonNullable<RankView['history']> })[];
