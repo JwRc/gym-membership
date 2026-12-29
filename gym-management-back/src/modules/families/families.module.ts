@@ -9,6 +9,7 @@ import { AuthUser } from '../../common/auth/auth.types';
 import { PrismaService } from '../../common/prisma.service';
 import { MONTHS, PAYMENT_LABEL, diffDays, initials, iso, money, num, today } from '../../common/util';
 import { DiscountRule, validateRule } from '../../domain/family-discount';
+import { parseCpf } from '../../domain/cpf';
 import { INVOICE_LABEL, financeSituation, invoiceState } from '../../domain/invoices';
 import { AcademyQueries } from '../shared/academy.queries';
 import { InvoicesService, OPEN_STATUS, familyRule, tenantRule } from '../students/invoices.service';
@@ -57,7 +58,16 @@ type Tx = Prisma.TransactionClient;
 
 const surname = (name: string) => name.trim().split(/\s+/).slice(-1)[0] ?? '';
 const clean = (v: string | null | undefined) => (v == null ? v : v.trim() || null);
-const cpfDigits = (v: string | null | undefined) => (v == null ? v : v.replace(/\D/g, '') || null);
+/**
+ * CPF do titular só com números, dígitos conferidos (vazio → null). `current` é o já gravado:
+ * reenviá-lo sem mudança é aceito, para um CPF antigo inválido não travar a edição da família.
+ */
+function guardianCpf(v: string | null | undefined, current: string | null = null): string | null {
+  if (current && v?.replace(/\D/g, '') === current) return current;
+  const cpf = parseCpf(v);
+  if (cpf === null) throw new BadRequestException('CPF do titular inválido.');
+  return cpf || null;
+}
 
 @Injectable()
 export class FamiliesService {
@@ -168,6 +178,7 @@ export class FamiliesService {
     const billingMode = dto.billingMode ?? 'SEPARATE';
     const fields = this.billingData(tenant, dto, { billingMode, dueDay: null, discountOverride: 'INHERIT', discountKind: null, discountType: null, discountValue: null });
     const g = dto.guardian;
+    const cpf = guardianCpf(g.cpf);
     const memberIds = [...new Set([...(dto.memberIds ?? []), ...(g.studentId ? [g.studentId] : [])])];
     await this.checkMembers(tenantId, memberIds, null);
     return this.conflicts(() =>
@@ -175,7 +186,7 @@ export class FamiliesService {
         const guardian = await tx.guardian.create({
           data: {
             tenantId, name: g.name.trim(), email: g.email.trim().toLowerCase(), phone: clean(g.phone) ?? null,
-            cpf: cpfDigits(g.cpf) ?? null, relation: clean(g.relation) ?? null, studentId: g.studentId || null,
+            cpf, relation: clean(g.relation) ?? null, studentId: g.studentId || null,
           },
         });
         const family = await tx.family.create({
@@ -192,6 +203,7 @@ export class FamiliesService {
     const f = await this.familyOr404(tenantId, id);
     const fields = this.billingData(tenant, dto, f);
     const g = dto.guardian;
+    const cpf = g?.cpf === undefined ? undefined : guardianCpf(g.cpf, f.guardian.cpf);
     if (g?.studentId) await this.checkMembers(tenantId, [g.studentId], id);
     return this.conflicts(() =>
       this.prisma.$transaction(async (tx) => {
@@ -203,7 +215,7 @@ export class FamiliesService {
               ...(g.name ? { name: g.name.trim() } : {}),
               ...(g.email ? { email: g.email.trim().toLowerCase() } : {}),
               ...(g.phone !== undefined ? { phone: clean(g.phone) } : {}),
-              ...(g.cpf !== undefined ? { cpf: cpfDigits(g.cpf) } : {}),
+              ...(cpf !== undefined ? { cpf } : {}),
               ...(g.relation !== undefined ? { relation: clean(g.relation) } : {}),
               ...(g.studentId !== undefined ? { studentId: g.studentId || null } : {}),
             },
@@ -335,7 +347,7 @@ export class FamiliesService {
   // ─── apoio ───
 
   private async familyOr404(tenantId: string, id: string) {
-    const f = await this.prisma.family.findFirst({ where: { id, tenantId } });
+    const f = await this.prisma.family.findFirst({ where: { id, tenantId }, include: { guardian: { select: { cpf: true } } } });
     if (!f) throw new NotFoundException('Família não encontrada.');
     return f;
   }
