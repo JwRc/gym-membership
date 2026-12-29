@@ -112,3 +112,16 @@ test('planilha: importa os CPFs e aponta o que já existe', async () => {
   const r = await send(A, `imp2-${run}@e2e.test`).expect(400);
   assert.ok(JSON.stringify(r.body).includes('Já existe um aluno com esse CPF'));
 });
+
+test('edição: null apaga os campos opcionais e campo ausente não mexe', async () => {
+  const full = { gender: 'M', phone: '(11) 91234-5678', medicalNotes: 'Asma', guardianName: 'Ana', guardianRelation: 'Mãe', guardianPhone: '(11) 99876-5432' };
+  const id = (await create(full).expect(201)).body.id as string;
+  const saved = () => prisma.student.findUniqueOrThrow({
+    where: { id }, select: { gender: true, phone: true, medicalNotes: true, guardianName: true, guardianRelation: true, guardianPhone: true },
+  });
+  await edit(id, { dueDay: 5 }).expect(200);
+  assert.deepEqual(await saved(), full);
+  const cleared = Object.fromEntries(Object.keys(full).map((k) => [k, null]));
+  await edit(id, cleared).expect(200);
+  assert.deepEqual(await saved(), cleared);
+});
