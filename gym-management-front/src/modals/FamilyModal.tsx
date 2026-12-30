@@ -4,7 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { get, patch, post } from '../api/client';
 import type { BillingMode, DiscountKind, DiscountOverride, DiscountRule, DiscountValueType, FamilyDetail, StudentRow } from '../api/types';
 import { Alert, Avatar, Field, Modal, Seg } from '../components/ui';
-import { moneyInput, parseMoney } from '../lib/format';
+import { cpfMask, moneyInput, parseMoney } from '../lib/format';
 import { KIND_OPTIONS, ruleText } from '../lib/family';
 import { useMutate } from './useMutate';
 
@@ -28,7 +28,7 @@ export function FamilyModal({ family, onClose }: { family?: FamilyDetail; onClos
     name: family?.guardian.name ?? '',
     email: family?.guardian.email ?? '',
     phone: family?.guardian.phone ?? '',
-    cpf: family?.guardian.cpf ?? '',
+    cpf: cpfMask(family?.guardian.cpf ?? ''),
     relation: family?.guardian.relation ?? '',
     studentId: family?.guardian.studentId ?? '',
   });
@@ -103,7 +103,7 @@ export function FamilyModal({ family, onClose }: { family?: FamilyDetail; onClos
       </div>
       <div className="grid3" style={{ gap: 12 }}>
         <Field label="Telefone"><input className="input" value={g.phone} onChange={(e) => setGuard({ phone: e.target.value })} placeholder="(11) 90000-0000" /></Field>
-        <Field label="CPF (opcional)"><input className="input" value={g.cpf} onChange={(e) => setGuard({ cpf: e.target.value })} placeholder="000.000.000-00" /></Field>
+        <Field label="CPF (opcional)"><input className="input" inputMode="numeric" value={g.cpf} onChange={(e) => setGuard({ cpf: cpfMask(e.target.value) })} placeholder="000.000.000-00" /></Field>
         <Field label="Parentesco"><input className="input" value={g.relation} onChange={(e) => setGuard({ relation: e.target.value })} placeholder="Mãe, Pai…" /></Field>
       </div>
       <div className="row gap10" style={{ fontSize: 13, cursor: 'pointer' }} onClick={() => setTrains(!trains)}>

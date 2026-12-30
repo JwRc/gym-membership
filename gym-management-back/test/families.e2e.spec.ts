@@ -81,7 +81,7 @@ test('família consolidada com desconto progressivo: geração, cobrança única
 
   // titular não treina; dia de vencimento precisa ser um dos da academia
   const fam = {
-    guardian: { name: 'Maria Souza', email: `maria-${run}@e2e.test`, cpf: '123.456.789-00' },
+    guardian: { name: 'Maria Souza', email: `maria-${run}@e2e.test`, cpf: '529.982.247-25' },
     billingMode: 'CONSOLIDATED', dueDay: 10, discountOverride: 'INHERIT', memberIds: [a, b],
   };
   await http.post('/api/families').set(h).send({ ...fam, dueDay: 11 }).expect(400);
@@ -188,4 +188,22 @@ test('família separada: total da família não vale; personalizada recusa total
   const ia = await prisma.invoice.findFirstOrThrow({ where: { studentId: a, ...next } });
   assert.equal(ia.familyChargeId, null);
   assert.equal((await prisma.student.findUniqueOrThrow({ where: { id: a } })).familyId, null);
+});
+
+test('CPF do titular: dígitos conferidos; um inválido já gravado não trava a edição', async () => {
+  const guardian = { name: 'Rita Lima', email: `rita-${run}@e2e.test` };
+  const r = await http.post('/api/families').set(h).send({ guardian: { ...guardian, cpf: '123.456.789-00' }, memberIds: [] }).expect(400);
+  assert.match(r.body.message, /CPF do titular inválido/);
+  const id = (await http.post('/api/families').set(h).send({ guardian: { ...guardian, cpf: '111.444.777-35' }, memberIds: [] }).expect(201)).body.id as string;
+  const edit = (g: object) => http.patch(`/api/families/${id}`).set(h).send({ guardian: g });
+  const cpf = async () => (await http.get(`/api/families/${id}`).set(h).expect(200)).body.guardian.cpf;
+  assert.equal(await cpf(), '11144477735');
+  await edit({ cpf: '111.444.777-36' }).expect(400);
+
+  await prisma.guardian.updateMany({ where: { email: guardian.email }, data: { cpf: '12345678900' } });
+  await edit({ cpf: '123.456.789-00', phone: '(11) 91234-5678' }).expect(200);
+  assert.equal(await cpf(), '12345678900');
+  await edit({ cpf: '12345678901' }).expect(400);
+  await edit({ cpf: null }).expect(200);
+  assert.equal(await cpf(), null);
 });
