@@ -6,6 +6,8 @@
  * A importação só grava quando não há nenhum erro (corrigir e reenviar).
  */
 
+import { parseCpf } from './cpf';
+
 export type Cell = string | number | boolean | Date | null | undefined;
 
 export interface RawSheet {
@@ -15,7 +17,7 @@ export interface RawSheet {
 
 export type ColumnKey =
   | 'name' | 'email' | 'birthDate' | 'gender' | 'phone' | 'status' | 'plan' | 'monthlyFee' | 'dueDay'
-  | 'startDate' | 'medicalNotes' | 'guardianName' | 'guardianRelation' | 'guardianPhone' | 'consent';
+  | 'startDate' | 'medicalNotes' | 'guardianName' | 'guardianRelation' | 'guardianPhone' | 'consent' | 'cpf' | 'guardianCpf';
 
 export interface ColumnDef {
   key: ColumnKey;
@@ -33,6 +35,7 @@ export const IMPORT_COLUMNS: readonly ColumnDef[] = [
   { key: 'birthDate', header: 'Data de nascimento', required: true, help: 'dd/mm/aaaa.', example: '15/03/2012', aliases: ['nascimento', 'data nascimento'] },
   { key: 'gender', header: 'Sexo', required: false, help: 'M ou F (pode ficar em branco).', example: 'F' },
   { key: 'phone', header: 'Telefone', required: false, help: 'Com DDD. Ex.: (11) 91234-5678.', example: '(11) 91234-5678', aliases: ['celular', 'whatsapp'] },
+  { key: 'cpf', header: 'CPF', required: false, help: 'CPF do aluno, com ou sem pontuação. Não pode repetir.', example: '529.982.247-25', aliases: ['cpf do aluno'] },
   { key: 'status', header: 'Status', required: false, help: 'Ativo, Inativo ou Trancado. Em branco = Ativo.', example: 'Ativo', aliases: ['situação', 'situacao'] },
   { key: 'plan', header: 'Plano', required: false, help: 'Nome de um plano cadastrado em Configurações (opcional).', example: '' },
   { key: 'monthlyFee', header: 'Mensalidade (R$)', required: true, help: 'Valor mensal. Em branco = preço do plano informado.', example: '180,00', aliases: ['mensalidade', 'valor', 'valor mensalidade'] },
@@ -42,6 +45,7 @@ export const IMPORT_COLUMNS: readonly ColumnDef[] = [
   { key: 'guardianName', header: 'Responsável', required: false, help: 'Nome do responsável (menores de idade).', example: 'Paulo Souza', aliases: ['nome do responsavel', 'responsavel'] },
   { key: 'guardianRelation', header: 'Parentesco', required: false, help: 'Ex.: Pai, Mãe, Avó.', example: 'Pai' },
   { key: 'guardianPhone', header: 'Telefone do responsável', required: false, help: 'Com DDD.', example: '(11) 99876-5432', aliases: ['telefone responsavel'] },
+  { key: 'guardianCpf', header: 'CPF do responsável', required: false, help: 'Com ou sem pontuação. Exige o nome do responsável.', example: '111.444.777-35', aliases: ['cpf responsavel'] },
   { key: 'consent', header: 'Consentimento LGPD', required: false, help: 'Sim, se o aluno (ou responsável) autorizou o uso dos dados, inclusive de saúde.', example: 'Sim', aliases: ['consentimento', 'lgpd'] },
 ];
 
@@ -52,7 +56,7 @@ export interface ImportContext {
   dueDays: number[];
   plans: { id: string; name: string; price: number }[];
   /** alunos já cadastrados (membros de família podem não ter e-mail) */
-  existing: { name: string; email: string | null; birthDate: string }[];
+  existing: { name: string; email: string | null; cpf: string | null; birthDate: string }[];
 }
 
 export interface ImportedStudent {
@@ -62,6 +66,7 @@ export interface ImportedStudent {
   birthDate: string;
   gender: 'M' | 'F' | null;
   phone: string | null;
+  cpf: string | null;
   status: 'ACTIVE' | 'INACTIVE' | 'LOCKED';
   planId: string | null;
   monthlyFee: number;
@@ -71,6 +76,7 @@ export interface ImportedStudent {
   guardianName: string | null;
   guardianRelation: string | null;
   guardianPhone: string | null;
+  guardianCpf: string | null;
   consent: boolean;
 }
 
@@ -171,6 +177,12 @@ export function parsePhone(v: Cell): string | null {
   return null;
 }
 
+/** CPF da célula. O Excel tira os zeros à esquerda de células numéricas: completa até 11. */
+export function parseCpfCell(v: Cell): string | null {
+  const s = text(v);
+  return parseCpf(/^\d{8,10}$/.test(s) ? s.padStart(11, '0') : s);
+}
+
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const STATUS: Record<string, ImportedStudent['status']> = { ativo: 'ACTIVE', inativo: 'INACTIVE', trancado: 'LOCKED' };
 const GENDER: Record<string, 'M' | 'F'> = { m: 'M', masculino: 'M', f: 'F', feminino: 'F' };
@@ -205,6 +217,8 @@ export function analyzeSheet(sheet: RawSheet, ctx: ImportContext): ImportAnalysi
   const plans = new Map(ctx.plans.map((p) => [nameKey(p.name), p]));
   const byEmail = new Map(ctx.existing.filter((e) => e.email).map((e) => [e.email!.toLowerCase(), e.name]));
   const byNameBirth = new Map(ctx.existing.map((e) => [`${nameKey(e.name)}|${e.birthDate}`, e.name]));
+  const byCpf = new Map(ctx.existing.filter((e) => e.cpf).map((e) => [e.cpf!, e.name]));
+  const seenCpf = new Map<string, number>();
   const seenEmail = new Map<string, number>();
   const seenNameBirth = new Map<string, number>();
 
@@ -243,6 +257,9 @@ export function analyzeSheet(sheet: RawSheet, ctx: ImportContext): ImportAnalysi
     const phone = parsePhone(cell('phone'));
     if (phone === null) err('phone', `Telefone inválido: "${text(cell('phone'))}". Inclua o DDD.`);
 
+    const cpf = parseCpfCell(cell('cpf'));
+    if (cpf === null) err('cpf', `CPF inválido: "${text(cell('cpf'))}".`);
+
     const st = nameKey(text(cell('status')));
     const status = st ? STATUS[st] : 'ACTIVE';
     if (!status) err('status', `Status inválido: "${text(cell('status'))}". Use Ativo, Inativo ou Trancado.`);
@@ -270,10 +287,21 @@ export function analyzeSheet(sheet: RawSheet, ctx: ImportContext): ImportAnalysi
     const guardianPhone = parsePhone(cell('guardianPhone'));
     if (guardianPhone === null) err('guardianPhone', `Telefone inválido: "${text(cell('guardianPhone'))}". Inclua o DDD.`);
 
+    const guardianCpf = parseCpfCell(cell('guardianCpf'));
+    if (guardianCpf === null) err('guardianCpf', `CPF inválido: "${text(cell('guardianCpf'))}".`);
+    else if (guardianCpf && !text(cell('guardianName'))) err('guardianName', 'Informe o nome do responsável.');
+
     const c = nameKey(text(cell('consent')));
     if (c && !YES.has(c) && !NO.has(c)) err('consent', `Use Sim ou Não (veio "${text(cell('consent'))}").`);
 
-    // duplicados: mesmo e-mail OU mesmo nome + nascimento
+    // duplicados: mesmo e-mail, mesmo CPF OU mesmo nome + nascimento
+    if (cpf) {
+      const db = byCpf.get(cpf);
+      if (db) err('cpf', `Já existe um aluno com esse CPF: ${db}.`);
+      const prev = seenCpf.get(cpf);
+      if (prev) err('cpf', `CPF repetido na planilha (linha ${prev}).`);
+      else seenCpf.set(cpf, row);
+    }
     if (email && EMAIL.test(email)) {
       const db = byEmail.get(email);
       if (db) err('email', `Já existe um aluno com esse e-mail: ${db}.`);
@@ -301,6 +329,7 @@ export function analyzeSheet(sheet: RawSheet, ctx: ImportContext): ImportAnalysi
       birthDate: birthDate!,
       gender,
       phone: phone || null,
+      cpf: cpf || null,
       status: status!,
       planId: plan?.id ?? null,
       monthlyFee: fee!,
@@ -310,6 +339,7 @@ export function analyzeSheet(sheet: RawSheet, ctx: ImportContext): ImportAnalysi
       guardianName: text(cell('guardianName')) || null,
       guardianRelation: text(cell('guardianRelation')) || null,
       guardianPhone: guardianPhone || null,
+      guardianCpf: guardianCpf || null,
       consent: YES.has(c),
     });
   }

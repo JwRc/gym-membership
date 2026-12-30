@@ -45,6 +45,7 @@ export class StudentImportService {
       birthDate: dateOnly(s.birthDate),
       gender: s.gender,
       phone: s.phone,
+      cpf: s.cpf,
       status: s.status,
       planId: s.planId,
       monthlyFee: s.monthlyFee,
@@ -54,6 +55,7 @@ export class StudentImportService {
       guardianName: s.guardianName,
       guardianRelation: s.guardianRelation,
       guardianPhone: s.guardianPhone,
+      guardianCpf: s.guardianCpf,
       consentAt: s.consent ? consentAt : null,
     }));
     const created = await this.prisma.$transaction(async (tx) => (await tx.student.createMany({ data })).count);
@@ -81,13 +83,13 @@ export class StudentImportService {
     const [tenant, plans, existing] = await Promise.all([
       this.prisma.tenant.findUniqueOrThrow({ where: { id: tenantId }, select: { dueDays: true } }),
       this.prisma.plan.findMany({ where: { tenantId }, select: { id: true, name: true, price: true } }),
-      this.prisma.student.findMany({ where: { tenantId, anonymizedAt: null }, select: { name: true, email: true, birthDate: true } }),
+      this.prisma.student.findMany({ where: { tenantId, anonymizedAt: null }, select: { name: true, email: true, cpf: true, birthDate: true } }),
     ]);
     return {
       today: todayISO(),
       dueDays: tenant.dueDays,
       plans: plans.map((p) => ({ id: p.id, name: p.name, price: num(p.price) })),
-      existing: existing.map((s) => ({ name: s.name, email: s.email, birthDate: iso(s.birthDate)! })),
+      existing: existing.map((s) => ({ name: s.name, email: s.email, cpf: s.cpf, birthDate: iso(s.birthDate)! })),
     };
   }
 }
