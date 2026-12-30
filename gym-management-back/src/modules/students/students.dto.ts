@@ -61,11 +61,12 @@ export class CreateStudentDto {
 
 export class UpdateStudentDto {
   @IsOptional() @IsString() @MinLength(3) name?: string;
-  @IsOptional() @IsEnum(Gender) gender?: Gender;
+  /** nos campos opcionais, null apaga e ausente não mexe */
+  @IsOptional() @IsEnum(Gender) gender?: Gender | null;
   @IsOptional() @IsString() birthDate?: string;
   /** null/vazio só para membro de família */
   @ValidateIf((o) => o.email != null && o.email !== '') @IsEmail() email?: string | null;
-  @IsOptional() @IsString() phone?: string;
+  @IsOptional() @IsString() phone?: string | null;
   /** null/vazio apaga */
   @IsOptional() @IsCpf('CPF do aluno inválido.') cpf?: string | null;
   @IsOptional() @IsEnum(StudentStatus) status?: StudentStatus;

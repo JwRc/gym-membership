@@ -16,6 +16,8 @@ export const todayISO = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 };
+/** Menor de 18 hoje, contando mês e dia ("2008-12-30" ainda é menor em 29/12/2026). */
+export const isMinor = (birthISO: string, today = todayISO()) => !!birthISO && birthISO > `${Number(today.slice(0, 4)) - 18}${today.slice(4)}`;
 export const longDate = (d = new Date()) => {
   const s = d.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
   return s.charAt(0).toUpperCase() + s.slice(1);

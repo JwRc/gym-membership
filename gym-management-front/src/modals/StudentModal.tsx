@@ -5,7 +5,7 @@ import { get, patch, post } from '../api/client';
 import type { ClassGroup, DisciplineT, Plan, StudentDetail, StudentStatus } from '../api/types';
 import { Alert, DateInput, Field, Modal } from '../components/ui';
 import { SlotFields, type SlotValue } from '../components/SlotFields';
-import { WEEKDAYS, WEEKDAYS_SHORT, cpfMask, hm, moneyInput, parseMoney } from '../lib/format';
+import { WEEKDAYS, WEEKDAYS_SHORT, cpfMask, hm, isMinor, moneyInput, parseMoney } from '../lib/format';
 import { soft } from '../lib/theme';
 import { useMutate } from './useMutate';
 
@@ -126,18 +126,21 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
     set({ planId: id, ...(next ? { fee: moneyInput(next.price) } : {}) });
   };
 
-  const minor = f.birthDate && new Date().getFullYear() - Number(f.birthDate.slice(0, 4)) < 18;
+  const hasGuardianData = !!(f.guardianName || f.guardianRelation || f.guardianPhone || f.guardianCpf);
 
   const save = async () => {
     const monthlyFee = parseMoney(f.fee);
     if (!(monthlyFee >= 0)) return m.setErr('Informe a mensalidade.');
     if (!f.birthDate) return m.setErr('Informe a data de nascimento (dd/mm/aaaa).');
+    if (hasGuardianData && !f.guardianName.trim()) return m.setErr('Informe o nome do responsável.');
+    // na edição, null apaga o valor gravado (undefined não mexe nele)
+    const empty = editing ? null : undefined;
     const body = {
-      name: f.name, gender: f.gender || undefined, birthDate: f.birthDate,
+      name: f.name, gender: f.gender || empty, birthDate: f.birthDate,
       // membro de família pode ficar sem e-mail
-      email: f.email.trim() || (inFamily ? (editing ? null : undefined) : f.email), phone: f.phone || undefined,
-      monthlyFee, dueDay: Number(f.dueDay), planId: editing ? f.planId || null : f.planId || undefined, medicalNotes: f.medicalNotes || undefined,
-      guardianName: f.guardianName || undefined, guardianRelation: f.guardianRelation || undefined, guardianPhone: f.guardianPhone || undefined,
+      email: f.email.trim() || (inFamily ? empty : f.email), phone: f.phone || empty,
+      monthlyFee, dueDay: Number(f.dueDay), planId: editing ? f.planId || null : f.planId || undefined, medicalNotes: f.medicalNotes || empty,
+      guardianName: f.guardianName || empty, guardianRelation: f.guardianRelation || empty, guardianPhone: f.guardianPhone || empty,
       // vazio apaga o CPF gravado
       cpf: f.cpf, guardianCpf: f.guardianCpf,
       classes: Object.entries(sel).map(([classGroupId, slotIds]) => ({ classGroupId, slotIds })),
@@ -325,7 +328,7 @@ export function StudentModal({ student, family, onClose }: { student?: StudentDe
           </select>
         </Field>
       )}
-      {(minor || f.guardianName || f.guardianCpf) && (
+      {(isMinor(f.birthDate) || hasGuardianData) && (
         <div className="grid2" style={{ gap: 12 }}>
           <Field label="Responsável"><input className="input" value={f.guardianName} onChange={(e) => set({ guardianName: e.target.value })} /></Field>
           <Field label="Parentesco"><input className="input" value={f.guardianRelation} onChange={(e) => set({ guardianRelation: e.target.value })} placeholder="Mãe, Pai…" /></Field>
